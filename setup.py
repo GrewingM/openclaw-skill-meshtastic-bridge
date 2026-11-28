@@ -11,7 +11,8 @@ setup.py - configuration wizard and whitelist manager for meshtastic-bridge.
   setup.py deny NAME              remove a contact or a group
 
 Everything that is not on the whitelist is ignored. The running bridge picks up
-whitelist changes by itself. Run this as a human: agents must not change the whitelist.
+whitelist changes by itself. Meant to be run interactively by the owner of the machine.
+This script never runs sudo: the one privileged step (the udev rule) is printed for you to run.
 """
 import argparse
 import base64
@@ -35,6 +36,8 @@ import meshcfg  # noqa: E402
 UNIT = "meshtastic-bridge.service"
 RULE_PATH = "/etc/udev/rules.d/99-meshtastic.rules"
 RW = os.R_OK | os.W_OK
+HEX4 = re.compile(r"^[0-9a-f]{4}$")
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 CHIPS = {
     ("10c4", "ea60"): "Silicon Labs CP210x (Heltec V3, many ESP32 boards)",
     ("1a86", "7523"): "WCH CH340",
@@ -155,8 +158,13 @@ def detect_serial():
 
 
 def setup_udev(dev):
+    """Print the udev rule and the commands to install it; never runs sudo itself."""
     user = getpass.getuser()
-    rule = (f'SUBSYSTEM=="tty", ATTRS{{idVendor}}=="{dev["vid"]}", ATTRS{{idProduct}}=="{dev["pid"]}", '
+    vid, pid = (dev["vid"] or "").lower(), (dev["pid"] or "").lower()
+    if not (HEX4.match(vid) and HEX4.match(pid) and USER_RE.match(user)):
+        say("Unexpected USB ids or user name: set up the device permissions by hand (see README).")
+        sys.exit(1)
+    rule = (f'SUBSYSTEM=="tty", ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}", '
             f'SYMLINK+="meshtastic", OWNER="{user}", GROUP="dialout", MODE="0660"')
     try:
         current = pathlib.Path(RULE_PATH).read_text()
@@ -165,27 +173,19 @@ def setup_udev(dev):
     if rule in current and os.access("/dev/meshtastic", RW):
         say("udev rule already in place.")
         return
-    say("A udev rule gives the node a stable name, /dev/meshtastic, owned by you:")
-    say(f"  {rule}")
-    if current and rule not in current:
-        say(f"  (this replaces the current {RULE_PATH})")
-    if yes(f"Install it now in {RULE_PATH}? It asks for your sudo password", True):
-        r = subprocess.run(["sudo", "tee", RULE_PATH], input=rule + "\n", text=True, stdout=subprocess.DEVNULL)
-        if r.returncode == 0:
-            subprocess.run(["sudo", "udevadm", "control", "--reload"])
-            subprocess.run(["sudo", "udevadm", "trigger", "--subsystem-match=tty"])
-            for _ in range(10):
-                if os.access("/dev/meshtastic", RW):
-                    say("OK: /dev/meshtastic is ready.")
-                    return
-                time.sleep(1)
-        say("The rule did not take effect. Check it, then run setup.py again.")
-        sys.exit(1)
-    say("Install it yourself, then run setup.py again:")
+    say("A udev rule gives the node a stable name, /dev/meshtastic, owned by you.")
+    say("This wizard never runs sudo. Run these two commands yourself, in another terminal:")
     say(f"  echo '{rule}' | sudo tee {RULE_PATH}")
     say("  sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=tty")
-    sys.exit(0)
-
+    if current and rule not in current:
+        say(f"  (the first one replaces the current {RULE_PATH})")
+    while True:
+        if ask("Press Enter when done, or type q to quit", "").lower() == "q":
+            sys.exit(0)
+        if os.access("/dev/meshtastic", RW):
+            say("OK: /dev/meshtastic is ready.")
+            return
+        say("  /dev/meshtastic is not there yet, or not accessible by you.")
 
 def step_connection(cfg):
     say("\n== 1. Connection: how is the Meshtastic node attached?")
@@ -387,26 +387,47 @@ def step_limits(cfg):
         lim["max_text_bytes"] = min(lim["max_text_bytes"], 228)
 
 
+def ask_valid(prompt, default, pattern, hint):
+    while True:
+        value = ask(prompt, default)
+        if pattern.match(value):
+            return value
+        say(f"  {hint}")
+
+
 def step_notify(cfg):
-    say("\n== Agent notifications")
+    say("\n== Agent notifications (optional, off unless you enable them)")
     if not shutil.which("openclaw"):
         say("   OpenClaw CLI not found: skipping. Run setup-notify.sh later if you add it.")
         return None
     n = cfg["notify"]
-    if not yes("Start an OpenClaw agent turn when a whitelisted message arrives?", n.get("enabled", True)):
+    say("   When on, the text of whitelisted messages is posted to your local OpenClaw gateway (127.0.0.1),")
+    say("   which starts an agent turn; the agent's summary goes to the chat you pick below.")
+    if not yes("Turn agent notifications on?", bool(n.get("enabled"))):
         n["enabled"] = False
         return None
-    args = ["--agent", ask("Agent id", n.get("agent_id", "main"))]
+    args = ["--agent", ask_valid("Agent id", n.get("agent_id", "main"), meshcfg.AGENT_RE,
+                                 "Letters, digits, - and _ only.")]
     channel = ask("Where should the agent's summary go? Channel name (telegram, discord, whatsapp...; Enter for none)",
                   n.get("deliver_channel", ""))
     if channel:
-        args += ["--deliver-channel", channel, "--deliver-to", ask(f"Recipient id on {channel}", n.get("deliver_to"))]
+        if not meshcfg.CHANNEL_RE.match(channel):
+            say("  Not a valid channel name; no summary delivery configured.")
+            return args
+        args += ["--deliver-channel", channel,
+                 "--deliver-to", ask_valid(f"Recipient id on {channel}", n.get("deliver_to"), meshcfg.TARGET_RE,
+                                           "Letters, digits and @:._+- only.")]
     return args
 
 
 def show_status():
-    subprocess.run([sys.executable, str(BASE / "vmesh"), "status"])
-
+    try:
+        s = json.loads((meshcfg.DATA / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        say("No status yet: check  journalctl --user -u meshtastic-bridge -n 50")
+        return
+    say(f"Bridge: {'connected' if s.get('connected') else 'NOT connected'} as {s.get('node')}, "
+        f"channels {s.get('channels')}, whitelist {s.get('whitelist')}")
 
 def wizard(args):
     cfg = meshcfg.load() if meshcfg.CONFIG.exists() else meshcfg.normalise({"version": 2})
@@ -458,7 +479,8 @@ def wizard(args):
     targets = [g for g, s in cfg["groups"].items() if s["send"]] + [a for a, c in cfg["contacts"].items() if c["send"]]
     if targets and yes("Send a test message now?", False):
         to = targets[choose("To", targets, 1)]
-        subprocess.run([sys.executable, str(BASE / "vmesh"), "send", to, "Test from meshtastic-bridge"])
+        r = meshcfg.wait_result(meshcfg.queue_message(to, "Test from meshtastic-bridge"))
+        say(f"Test message: {(r or {}).get('status', 'not picked up')} {(r or {}).get('reason', '')}".strip())
 
 
 # ---------------------------------------------------------------- allow / deny / list

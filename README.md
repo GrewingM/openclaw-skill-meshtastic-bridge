@@ -18,7 +18,7 @@ agent ──exec──> vmesh ──outbox──> meshtastic-bridge (systemd use
 
 ## Requirements
 
-- Linux with systemd user services (lingering enabled if the agent runs without a login session) and Python 3.10 or later.
+- Linux with systemd user services and Python 3.10 or later. The bridge runs as a user service, so it keeps running after you log out if lingering is enabled. Stop it any time with `systemctl --user disable --now meshtastic-bridge`.
 - A Meshtastic node connected:
   - **over USB**: the wizard recognises CP210x (e.g. Heltec V3), CH340/CH9102/CH343, FTDI, ESP32-S3 native USB (e.g. T-Deck, Heltec V4) and nRF52 boards (e.g. RAK4631, T-Echo, ThinkNode);
   - **or over Wi-Fi**: any ESP32 node with Wi-Fi enabled (TCP API, port 4403).
@@ -34,7 +34,7 @@ bash openclaw-skill-meshtastic-bridge/install.sh
 
 The first run installs the service and starts the **setup wizard**:
 
-1. **Connection**: USB or Wi-Fi. For USB it lists the serial devices and recognises the chip. It then writes a udev rule that gives the node a stable `/dev/meshtastic` owned by you (it asks before using sudo).
+1. **Connection**: USB or Wi-Fi. For USB it lists the serial devices and recognises the chip, then prints a udev rule that gives the node a stable `/dev/meshtastic` owned by you, with the two commands to install it. The scripts never run sudo themselves: you run those commands.
 2. **Node**: shows the name, region, preset and role, and can change them. If the region is not set, the node can't transmit, so the wizard asks for it.
 3. **Group channel**: use an existing channel, create a new private one with a random key, or join one from a Meshtastic share link.
 4. **Whitelist**: pick groups from the node's channels and contacts from the radios it has heard (or add a node id), with an alias and permissions for each.
@@ -103,22 +103,44 @@ vmesh status                       # connection, counters, last heard, notificat
 
 Configuration files from version 1 are converted automatically when they are loaded.
 
+## Data flows
+
+- **Radio in:** messages from whitelisted contacts and groups are kept in `~/meshtastic-bridge/data`. Everything else is dropped.
+- **Radio out:** every send, by you or the agent, goes through the bridge and its whitelist and limits.
+- **Agent notifications** (optional, off by default): the text, sender and time of a whitelisted message are posted with a token to the OpenClaw gateway on 127.0.0.1, at most 10 times per hour.
+- **Summary delivery** (optional): the agent's summary goes to the chat you configured, through OpenClaw.
+- Nothing else leaves the machine, and the bridge opens no network ports.
+
 ## Security notes
 
 - Received radio text is untrusted input, even from whitelisted radios: a radio can be lost. The skill tells the agent to answer questions only and to refuse other actions.
 - Meshtastic encrypts channel and direct messages, but packets travel over a shared mesh. Don't send secrets.
 - Channels with the public default key are readable by anyone nearby. The wizard only accepts whitelisted contacts on them.
 - The bridge opens no network ports. In Wi-Fi mode it connects out to the node.
+- No script in this skill runs sudo. The only privileged step, the udev rule for USB nodes, is printed for you to run.
+- Values passed to OpenClaw (agent id, delivery channel and target) are validated against strict patterns before use.
 
-## Uninstall
+## Stop, back up, uninstall
 
+**Stop or pause** (keeps everything):
 ```bash
 systemctl --user disable --now meshtastic-bridge.service
-rm -rf ~/.config/systemd/user/meshtastic-bridge.service* ~/.local/bin/vmesh ~/meshtastic-bridge
-sudo rm /etc/udev/rules.d/99-meshtastic.rules
 ```
-If you enabled notifications, also run `openclaw config set hooks.enabled false` and remove `OPENCLAW_HOOKS_TOKEN` from the gateway environment.
 
+**Back up** your whitelist, message log and notification log before removing anything:
+```bash
+tar czf ~/meshtastic-bridge-backup.tgz -C ~ meshtastic-bridge/config.json meshtastic-bridge/data
+```
+
+**Uninstall**. This deletes the configuration and message history in `~/meshtastic-bridge`, so back up first:
+```bash
+systemctl --user disable --now meshtastic-bridge.service
+rm ~/.config/systemd/user/meshtastic-bridge.service ~/.local/bin/vmesh
+rm -r ~/.config/systemd/user/meshtastic-bridge.service.d ~/meshtastic-bridge
+systemctl --user daemon-reload
+```
+If you created the udev rule, remove it as well (this needs sudo): `sudo rm /etc/udev/rules.d/99-meshtastic.rules`.
+If you enabled notifications, also run `openclaw config set hooks.enabled false` and remove the `OPENCLAW_HOOKS_TOKEN` line from the gateway environment file.
 ## License
 
 MIT No Attribution (MIT-0), the licence used for all skills on ClawHub.

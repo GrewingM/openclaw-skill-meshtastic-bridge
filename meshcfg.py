@@ -14,6 +14,8 @@ import json
 import os
 import pathlib
 import re
+import time
+import uuid
 
 BASE = pathlib.Path(__file__).resolve().parent
 CONFIG = BASE / "config.json"
@@ -22,6 +24,9 @@ DATA = BASE / "data"
 DEFAULT_LIMITS = {"max_text_bytes": 200, "max_per_hour": 6, "max_per_day": 30, "max_queue_age_s": 600}
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 GROUP_WORDS = ("group", "family", "famiglia")
+AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+CHANNEL_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+TARGET_RE = re.compile(r"^[A-Za-z0-9@:._+-]{1,128}$")
 
 
 def channel_label(index, name):
@@ -123,3 +128,27 @@ def describe(cfg):
     lines.append(f"Limits: {lim['max_text_bytes']} bytes per message, {lim['max_per_hour']}/hour, {lim['max_per_day']}/day")
     lines.append("Everything else is ignored.")
     return "\n".join(lines)
+
+
+def queue_message(to, text):
+    """Queue an outgoing message for the bridge; returns the request file name."""
+    now = dt.datetime.now(dt.timezone.utc)
+    name = f"{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}.json"
+    outbox = DATA / "outbox"
+    tmp = outbox / f".{name}.tmp"
+    tmp.write_text(json.dumps({"to": to, "text": text, "queued": now.isoformat(timespec="seconds")},
+                              ensure_ascii=False), encoding="utf-8")
+    tmp.replace(outbox / name)
+    return name
+
+
+def wait_result(name, timeout=30):
+    """Wait for the bridge to process a queued message; returns its result dict or None."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for folder in ("sent", "rejected"):
+            p = DATA / folder / name
+            if p.exists():
+                return json.loads(p.read_text(encoding="utf-8"))
+        time.sleep(1)
+    return None

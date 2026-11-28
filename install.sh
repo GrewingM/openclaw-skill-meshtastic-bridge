@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installs or updates the Meshtastic bridge for the current user (no sudo needed here;
-# the wizard asks before using sudo for the udev rule).
+# Installs or updates the Meshtastic bridge for the current user. Never uses sudo: the one
+# privileged step (a udev rule for USB nodes) is printed by the wizard for you to run.
 #   bash install.sh
 # First run: installs, then starts the setup wizard. Later runs: update the code, keep
 # config.json and restart the service. Re-run the wizard any time with ~/meshtastic-bridge/setup.py
@@ -73,3 +73,4 @@ systemctl --user --no-pager --lines=5 status "$UNIT" || true
 echo "== vmesh status"
 if "$DEST/vmesh" status; then echo "BRIDGE OK"; else echo "BRIDGE NOT CONNECTED YET (journalctl --user -u meshtastic-bridge -n 50)"; fi
 echo "Whitelist:  $DEST/setup.py list | allow | deny NAME     Wizard again:  $DEST/setup.py"
+echo "Stop it:    systemctl --user disable --now meshtastic-bridge.service"

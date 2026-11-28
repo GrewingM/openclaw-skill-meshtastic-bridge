@@ -14,8 +14,6 @@ import datetime as dt
 import json
 import pathlib
 import sys
-import time
-import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import meshcfg  # noqa: E402
@@ -33,27 +31,15 @@ def cmd_contacts(a):
 
 
 def cmd_send(a):
-    name = f"{utcnow():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}.json"
-    tmp = DATA / "outbox" / f".{name}.tmp"
-    tmp.write_text(json.dumps({"to": a.to, "text": a.text,
-                               "queued": utcnow().isoformat(timespec="seconds")},
-                              ensure_ascii=False), encoding="utf-8")
-    tmp.replace(DATA / "outbox" / name)
-    deadline = time.time() + a.wait
-    while time.time() < deadline:
-        for folder in ("sent", "rejected"):
-            p = DATA / folder / name
-            if p.exists():
-                r = json.loads(p.read_text(encoding="utf-8"))
-                if r.get("status") == "sent":
-                    print(f"sent to {r.get('to')}")
-                    return 0
-                print(f"rejected: {r.get('reason')}", file=sys.stderr)
-                return 2
-        time.sleep(1)
-    print("still queued: the bridge has not picked it up (is the service running?)", file=sys.stderr)
-    return 3
-
+    r = meshcfg.wait_result(meshcfg.queue_message(a.to, a.text), a.wait)
+    if r is None:
+        print("still queued: the bridge has not picked it up (is the service running?)", file=sys.stderr)
+        return 3
+    if r.get("status") == "sent":
+        print(f"sent to {r.get('to')}")
+        return 0
+    print(f"rejected: {r.get('reason')}", file=sys.stderr)
+    return 2
 
 def cmd_inbox(a):
     p = DATA / "inbox.jsonl"

@@ -1,7 +1,8 @@
 ---
 name: meshtastic-bridge
-description: Send and read Meshtastic (LoRa mesh radio) text messages through a Meshtastic node attached to this machine (USB or Wi-Fi), limited to a whitelist of contacts and groups with size and rate limits. Use when the user asks to message someone's Meshtastic radio or T-Deck, post to their family or group mesh channel, or check what has arrived over the radio.
-version: 2.0.0
+description: Send and read Meshtastic (LoRa mesh radio) text messages through a Meshtastic node attached to this machine (USB or Wi-Fi), limited to a whitelist of contacts and groups with size and rate limits. Optionally (off by default) a whitelisted radio message can start an agent turn whose summary goes to a chat you choose. Use when the user asks to message someone's Meshtastic radio or T-Deck, post to their family or group mesh channel, or check what has arrived over the radio.
+allowed-tools: ["exec"]
+version: 2.0.1
 metadata:
   openclaw:
     emoji: "📡"
@@ -16,6 +17,17 @@ metadata:
 A small always-on service (`meshtastic-bridge`) keeps a Meshtastic node connected, over USB or Wi-Fi. You talk to it with the `vmesh` command. LoRa radio is slow, short-range and best-effort: think of it as SMS for places without mobile signal.
 
 **Whitelist only.** The bridge ignores everything that isn't on its whitelist: unknown radios, other channels and the public channel. You can only read messages from whitelisted contacts and groups, and only send to them.
+
+## What it does with your data
+
+| Path | What happens | Limits |
+|---|---|---|
+| Radio in | The bridge keeps messages from whitelisted contacts and groups in local files (`~/meshtastic-bridge/data`). Everything else is dropped. | Whitelist |
+| Radio out | Every send, by you or by the agent, goes through the bridge. | Whitelist, 200 bytes, 6/hour, 30/day, 10-minute expiry |
+| Agent notifications (optional, off by default) | The text, sender and time of a whitelisted message are posted with a token to the OpenClaw gateway on 127.0.0.1, which starts an agent turn. | Whitelist, 10 per hour |
+| Summary delivery (optional) | The agent's summary of that turn goes to the chat you configured (for example Telegram), through OpenClaw. | Only if you set a destination |
+
+Nothing else leaves the machine. The bridge opens no ports. It runs as a systemd user service until you disable it: `systemctl --user disable --now meshtastic-bridge`.
 
 ## Commands
 

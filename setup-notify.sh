@@ -22,6 +22,11 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -ne 0 ] || { echo "Run as the gateway user, not root."; exit 1; }
+[[ "$AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || { echo "Invalid agent id: $AGENT"; exit 2; }
+if [ -n "$DCH$DTO" ]; then
+  [[ "$DCH" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || { echo "Invalid delivery channel: $DCH"; exit 2; }
+  [[ "$DTO" =~ ^[A-Za-z0-9@:._+-]{1,128}$ ]] || { echo "Invalid delivery target: $DTO"; exit 2; }
+fi
 command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit 1; }
 [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
 
