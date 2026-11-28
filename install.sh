@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Installs or updates the Meshtastic bridge for the current user (no sudo needed).
+# Installs or updates the Meshtastic bridge for the current user (no sudo needed here;
+# the wizard asks before using sudo for the udev rule).
 #   bash install.sh
-# Re-running it updates bridge.py and vmesh, keeps config.json and restarts the service.
+# First run: installs, then starts the setup wizard. Later runs: update the code, keep
+# config.json and restart the service. Re-run the wizard any time with ~/meshtastic-bridge/setup.py
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DEST="${MESH_BRIDGE_HOME:-$HOME/meshtastic-bridge}"
@@ -15,23 +17,13 @@ command -v python3 >/dev/null || { echo "python3 is required."; exit 1; }
 echo "== files ($DEST)"
 mkdir -p "$DEST/data/outbox" "$DEST/data/sent" "$DEST/data/rejected"
 chmod 700 "$DEST" "$DEST/data"
-install -m 0755 "$SRC/bridge.py" "$DEST/bridge.py"
-install -m 0755 "$SRC/vmesh" "$DEST/vmesh"
-if [ ! -f "$DEST/config.json" ]; then
-  install -m 0600 "$SRC/config.example.json" "$DEST/config.json"
-  echo "Created $DEST/config.json from the example."
-  echo "Edit it (channel name, dm_allowlist with your nodes' IDs), then run this script again."
-  exit 0
-fi
-
-DEVICE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["device"])' "$DEST/config.json")"
-[ -e "$DEVICE" ] || { echo "$DEVICE not found: plug the node in and add the udev rule (see README)."; exit 1; }
-{ [ -r "$DEVICE" ] && [ -w "$DEVICE" ]; } || { echo "No read/write access to $DEVICE (see the udev rule in README)."; exit 1; }
+for f in bridge.py vmesh setup.py setup-notify.sh; do install -m 0755 "$SRC/$f" "$DEST/$f"; done
+install -m 0644 "$SRC/meshcfg.py" "$DEST/meshcfg.py"
 
 echo "== python venv + meshtastic $MESHTASTIC_VERSION"
 [ -x "$DEST/.venv/bin/python" ] || python3 -m venv "$DEST/.venv"
 "$DEST/.venv/bin/pip" install --quiet --disable-pip-version-check "meshtastic==$MESHTASTIC_VERSION"
-sed -i "1s|.*|#!$DEST/.venv/bin/python|" "$DEST/vmesh"
+for f in vmesh setup.py; do sed -i "1s|.*|#!$DEST/.venv/bin/python|" "$DEST/$f"; done
 mkdir -p "$HOME/.local/bin"
 if [ -e "$HOME/.local/bin/vmesh" ] && [ "$(readlink -f "$HOME/.local/bin/vmesh")" != "$DEST/vmesh" ]; then
   echo "WARNING: ~/.local/bin/vmesh exists and is something else; not touching it."
@@ -54,7 +46,6 @@ if [ ! -f "$UNIT_DIR/$UNIT.d/onfailure.conf" ]; then
 fi
 systemctl --user daemon-reload
 systemctl --user enable "$UNIT" >/dev/null
-systemctl --user restart "$UNIT"
 
 echo "== OpenClaw gateway PATH"
 GW_PID="$(systemctl --user show -p MainPID --value openclaw-gateway 2>/dev/null || echo 0)"
@@ -70,8 +61,15 @@ else
   echo "OpenClaw gateway not found as a user service; make sure 'vmesh' is on its PATH."
 fi
 
-echo "== waiting 40s for the first connection"
-sleep 40
+if [ ! -f "$DEST/config.json" ]; then
+  echo "== first run: starting the setup wizard"
+  exec "$DEST/setup.py"
+fi
+
+systemctl --user restart "$UNIT"
+echo "== waiting 30s for the bridge to connect"
+sleep 30
 systemctl --user --no-pager --lines=5 status "$UNIT" || true
 echo "== vmesh status"
 if "$DEST/vmesh" status; then echo "BRIDGE OK"; else echo "BRIDGE NOT CONNECTED YET (journalctl --user -u meshtastic-bridge -n 50)"; fi
+echo "Whitelist:  $DEST/setup.py list | allow | deny NAME     Wizard again:  $DEST/setup.py"

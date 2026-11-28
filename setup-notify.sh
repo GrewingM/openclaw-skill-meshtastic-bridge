@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Lets the Meshtastic bridge start an OpenClaw agent turn when a radio message arrives.
-#   bash setup-notify.sh [--agent main] [--telegram <chat-id>]
+#   bash setup-notify.sh [--agent main] [--deliver-channel telegram --deliver-to <chat-id>]
+#   (--telegram <chat-id> is a shorthand for --deliver-channel telegram --deliver-to <chat-id>)
 # It creates a dedicated hook token, enables OpenClaw hooks (loopback only), and turns on
 # notifications in the bridge config. Safe to re-run. Run it as the gateway user.
 set -euo pipefail
@@ -8,11 +9,14 @@ DEST="${MESH_BRIDGE_HOME:-$HOME/meshtastic-bridge}"
 ENV_FILE="${GATEWAY_ENV_FILE:-$HOME/.openclaw/gateway.systemd.env}"
 TOKEN_FILE="$DEST/hook.token"
 AGENT="main"
-TG=""
+DCH=""
+DTO=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent) AGENT="$2"; shift 2 ;;
-    --telegram) TG="$2"; shift 2 ;;
+    --telegram) DCH="telegram"; DTO="$2"; shift 2 ;;
+    --deliver-channel) DCH="$2"; shift 2 ;;
+    --deliver-to) DTO="$2"; shift 2 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
@@ -69,21 +73,19 @@ fi
 echo "== bridge config"
 PORT="$(openclaw config get gateway.port 2>/dev/null | tail -1 | tr -dc '0-9' || true)"
 PORT="${PORT:-18789}"
-python3 - "$DEST/config.json" "$AGENT" "$PORT" "$TG" <<'PY'
+python3 - "$DEST/config.json" "$AGENT" "$PORT" "$DCH" "$DTO" <<'PY'
 import json, sys
-path, agent, port, tg = sys.argv[1:5]
+path, agent, port, channel, to = sys.argv[1:6]
 cfg = json.load(open(path, encoding="utf-8"))
 n = cfg.setdefault("notify", {})
 n.update({"enabled": True, "url": f"http://127.0.0.1:{port}/hooks/agent",
           "token_file": "hook.token", "agent_id": agent})
-n.setdefault("kinds", ["dm", "family"])
-n.setdefault("only_allowlisted", True)
 n.setdefault("max_per_hour", 10)
-if tg:
-    n.update({"deliver_channel": "telegram", "deliver_to": tg})
+if channel and to:
+    n.update({"deliver_channel": channel, "deliver_to": to})
 with open(path, "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2, ensure_ascii=False)
-print(f"notify on -> {n['url']} (agent {agent}, telegram {n.get('deliver_to') or 'not set'})")
+print(f"notify on -> {n['url']} (agent {agent}, summary to {n.get('deliver_channel') or 'nowhere'} {n.get('deliver_to') or ''})")
 PY
 systemctl --user restart meshtastic-bridge.service
 echo

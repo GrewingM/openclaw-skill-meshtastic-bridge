@@ -1,0 +1,125 @@
+"""Shared configuration handling for meshtastic-bridge (bridge.py, vmesh, setup.py).
+
+Config format v2 (config.json):
+  connection   {"type": "serial", "device": "/dev/meshtastic"} or {"type": "tcp", "host": "...", "port": 4403}
+  contacts     {"ALIAS": {"node": "!xxxxxxxx", "send": true, "notify": true}}
+  groups       {"Channel name": {"send": true, "notify": true, "members_only": true}}
+  watch_nodes  {"LABEL": "!xxxxxxxx"}   shown in `vmesh status` only
+  limits       max_text_bytes, max_per_hour, max_per_day, max_queue_age_s
+  notify       OpenClaw hook settings (see setup-notify.sh)
+Anything not in contacts or groups is ignored. v1 files are converted on load.
+"""
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+
+BASE = pathlib.Path(__file__).resolve().parent
+CONFIG = BASE / "config.json"
+DATA = BASE / "data"
+
+DEFAULT_LIMITS = {"max_text_bytes": 200, "max_per_hour": 6, "max_per_day": 30, "max_queue_age_s": 600}
+ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+GROUP_WORDS = ("group", "family", "famiglia")
+
+
+def channel_label(index, name):
+    """Display name of a channel: its name, or 'Primary' for an unnamed primary channel."""
+    return name or ("Primary" if index == 0 else f"Channel {index}")
+
+
+def has_open_key(psk):
+    """True if a channel key is empty (no encryption) or the 1-byte well-known default key."""
+    return len(bytes(psk)) <= 1
+
+
+def node_id(value):
+    """Return a node id as '!xxxxxxxx' from '!AABBCCDD', 'aabbccdd' or an int."""
+    if isinstance(value, int):
+        return "!%08x" % (value & 0xFFFFFFFF)
+    v = str(value).strip().lower().lstrip("!")
+    if not re.fullmatch(r"[0-9a-f]{8}", v):
+        raise ValueError(f"not a node id: {value!r} (expected !xxxxxxxx)")
+    return "!" + v
+
+
+def normalise(raw):
+    raw = dict(raw or {})
+    if raw.get("version") == 2:
+        cfg = raw
+    else:  # v1: device, family_channel_name, dm_allowlist, flat limits, notify.kinds
+        notify = dict(raw.get("notify") or {})
+        kinds = notify.pop("kinds", ["dm", "family"])
+        only_allowlisted = notify.pop("only_allowlisted", True)
+        cfg = {"version": 2,
+               "connection": {"type": "serial", "device": raw.get("device", "/dev/meshtastic")},
+               "contacts": {alias: {"node": node, "send": True, "notify": "dm" in kinds}
+                            for alias, node in (raw.get("dm_allowlist") or {}).items()},
+               "groups": {},
+               "watch_nodes": dict(raw.get("watch_nodes") or {}),
+               "limits": {k: raw.get(k, v) for k, v in DEFAULT_LIMITS.items()},
+               "inbox_max_bytes": raw.get("inbox_max_bytes", 5_000_000),
+               "notify": notify}
+        if raw.get("family_channel_name"):
+            cfg["groups"][raw["family_channel_name"]] = {
+                "send": True, "notify": "family" in kinds, "members_only": bool(only_allowlisted)}
+        if raw.get("rooftop_node"):
+            cfg["watch_nodes"].setdefault("rooftop", raw["rooftop_node"])
+    cfg.setdefault("connection", {"type": "serial", "device": "/dev/meshtastic"})
+    for key in ("contacts", "groups", "watch_nodes", "notify"):
+        cfg[key] = dict(cfg.get(key) or {})
+    limits = dict(DEFAULT_LIMITS)
+    limits.update(cfg.get("limits") or {})
+    cfg["limits"] = limits
+    cfg.setdefault("inbox_max_bytes", 5_000_000)
+    cfg.setdefault("log_ignored", False)
+    for c in cfg["contacts"].values():
+        c["node"] = node_id(c["node"])
+        c.setdefault("send", True)
+        c.setdefault("notify", True)
+    for g in cfg["groups"].values():
+        g.setdefault("send", True)
+        g.setdefault("notify", True)
+        g.setdefault("members_only", True)
+    return cfg
+
+
+def load(path=CONFIG):
+    return normalise(json.loads(pathlib.Path(path).read_text(encoding="utf-8")))
+
+
+def save(cfg, path=CONFIG, keep_backups=5):
+    """Write config atomically (mode 600), keeping a few timestamped backups."""
+    path = pathlib.Path(path)
+    if path.exists():
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = path.with_name(f"config.json.bak-{stamp}")
+        backup.write_bytes(path.read_bytes())
+        os.chmod(backup, 0o600)
+        for old in sorted(path.parent.glob("config.json.bak-*"))[:-keep_backups]:
+            old.unlink()
+    tmp = path.with_name(".config.json.tmp")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def describe(cfg):
+    """Human-readable whitelist summary (used by vmesh contacts and setup.py list)."""
+    yn = lambda b: "yes" if b else "no"  # noqa: E731
+    lines = ["Contacts (private messages):"]
+    if not cfg["contacts"]:
+        lines.append("  (none)")
+    for alias, c in cfg["contacts"].items():
+        lines.append(f"  {alias:<14} {c['node']}   agent may send: {yn(c['send'])}   notifies agent: {yn(c['notify'])}")
+    lines.append("Groups (channels):")
+    if not cfg["groups"]:
+        lines.append("  (none)")
+    for name, g in cfg["groups"].items():
+        who = "whitelisted contacts only" if g["members_only"] else "anyone on the channel"
+        lines.append(f"  {name:<14} agent may send: {yn(g['send'])}   notifies agent: {yn(g['notify'])}   accepts: {who}")
+    lim = cfg["limits"]
+    lines.append(f"Limits: {lim['max_text_bytes']} bytes per message, {lim['max_per_hour']}/hour, {lim['max_per_day']}/day")
+    lines.append("Everything else is ignored.")
+    return "\n".join(lines)

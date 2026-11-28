@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """vmesh - talk to the local meshtastic bridge.
 
-  vmesh contacts                           allowed destinations and limits
-  vmesh send <channel|ALIAS> "text"        queue a message and wait for the result
-  vmesh inbox [--hours N] [--public] [--json] [--limit N]
+  vmesh contacts                         whitelist: who the agent may message, and limits
+  vmesh send <GROUP|ALIAS> "text"        queue a message and wait for the result
+  vmesh inbox [--hours N] [--json] [--limit N]
   vmesh status
+
+Only whitelisted contacts and groups are logged or reachable. The whitelist is changed
+by a human with setup.py (allow / deny / list), never through vmesh.
 """
 import argparse
 import datetime as dt
@@ -14,12 +17,19 @@ import sys
 import time
 import uuid
 
-BASE = pathlib.Path(__file__).resolve().parent
-DATA = BASE / "data"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import meshcfg  # noqa: E402
+
+DATA = meshcfg.DATA
 
 
 def utcnow():
     return dt.datetime.now(dt.timezone.utc)
+
+
+def cmd_contacts(a):
+    print(meshcfg.describe(meshcfg.load()))
+    return 0
 
 
 def cmd_send(a):
@@ -55,13 +65,10 @@ def cmd_inbox(a):
     for line in p.read_text(encoding="utf-8").splitlines():
         try:
             r = json.loads(line)
-            if dt.datetime.fromisoformat(r["ts"]) < cutoff:
-                continue
+            if dt.datetime.fromisoformat(r["ts"]) >= cutoff:
+                rows.append(r)
         except Exception:  # noqa: BLE001
             continue
-        if r.get("kind") == "public" and not a.public:
-            continue
-        rows.append(r)
     rows = rows[-a.limit:]
     if a.json:
         print(json.dumps(rows, ensure_ascii=False, indent=1))
@@ -70,16 +77,9 @@ def cmd_inbox(a):
         print("no messages in the selected window")
     for r in rows:
         t = dt.datetime.fromisoformat(r["ts"]).astimezone().strftime("%d/%m %H:%M")
-        print(f"{t} [{r['kind']}] {r.get('from_name') or r['from']}: {r['text']}")
-    return 0
-
-
-def cmd_contacts(a):
-    cfg = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
-    print(f"group channel: {cfg['family_channel_name']}   (vmesh send {cfg['family_channel_name']} \"...\" - everyone on the channel receives it)")
-    for alias, node in cfg["dm_allowlist"].items():
-        print(f"private:       {alias:<12} {node}   (vmesh send {alias} \"...\")")
-    print(f"limits:        {cfg['max_text_bytes']} bytes per message, {cfg['max_per_hour']}/hour, {cfg['max_per_day']}/day")
+        where = "private" if r.get("kind") == "dm" else (r.get("group") or r.get("kind"))
+        who = r.get("alias") or r.get("from_name") or r["from"]
+        print(f"{t} [{where}] {who}: {r['text']}")
     return 0
 
 
@@ -96,19 +96,18 @@ def cmd_status(a):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="vmesh")
+    ap = argparse.ArgumentParser(prog="vmesh", description="Talk to the local meshtastic bridge.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("send")
+    sub.add_parser("contacts", help="show the whitelist and limits")
+    s = sub.add_parser("send", help="send to a whitelisted group or contact")
     s.add_argument("to")
     s.add_argument("text")
     s.add_argument("--wait", type=int, default=30)
-    i = sub.add_parser("inbox")
+    i = sub.add_parser("inbox", help="messages received from the whitelist")
     i.add_argument("--hours", type=float, default=24)
-    i.add_argument("--public", action="store_true")
     i.add_argument("--json", action="store_true")
     i.add_argument("--limit", type=int, default=50)
-    sub.add_parser("status")
-    sub.add_parser("contacts")
+    sub.add_parser("status", help="bridge health")
     a = ap.parse_args()
     return {"send": cmd_send, "inbox": cmd_inbox, "status": cmd_status, "contacts": cmd_contacts}[a.cmd](a)
 
