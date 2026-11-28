@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Lets the Meshtastic bridge start an OpenClaw agent turn when a radio message arrives.
+#   bash setup-notify.sh [--agent main] [--telegram <chat-id>]
+# It creates a dedicated hook token, enables OpenClaw hooks (loopback only), and turns on
+# notifications in the bridge config. Safe to re-run. Run it as the gateway user.
+set -euo pipefail
+DEST="${MESH_BRIDGE_HOME:-$HOME/meshtastic-bridge}"
+ENV_FILE="${GATEWAY_ENV_FILE:-$HOME/.openclaw/gateway.systemd.env}"
+TOKEN_FILE="$DEST/hook.token"
+AGENT="main"
+TG=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --agent) AGENT="$2"; shift 2 ;;
+    --telegram) TG="$2"; shift 2 ;;
+    *) echo "Unknown option: $1"; exit 1 ;;
+  esac
+done
+
+[ "$(id -u)" -ne 0 ] || { echo "Run as the gateway user, not root."; exit 1; }
+command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit 1; }
+[ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
+
+hooks_enabled() { [ "$(openclaw config get hooks.enabled 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)" = "true" ]; }
+ours() { [ -s "$TOKEN_FILE" ] && [ -f "$ENV_FILE" ] && grep -qx "OPENCLAW_HOOKS_TOKEN=$(cat "$TOKEN_FILE")" "$ENV_FILE"; }
+
+RESTART_NEEDED=0
+if hooks_enabled && ours; then
+  echo "== OpenClaw hooks already set up by this script: leaving the gateway config as it is."
+elif hooks_enabled; then
+  echo "OpenClaw hooks are already enabled for something else. To avoid breaking that setup, this script stops here."
+  echo "Point the bridge at your existing hook by hand: see README, 'Notify your agent'."
+  exit 1
+else
+  echo "== hook token"
+  umask 077
+  [ -s "$TOKEN_FILE" ] || python3 -c 'import secrets; print(secrets.token_hex(32))' > "$TOKEN_FILE"
+  chmod 600 "$TOKEN_FILE"
+  export OPENCLAW_HOOKS_TOKEN="$(cat "$TOKEN_FILE")"
+  if [ -f "$ENV_FILE" ]; then
+    TMP="$(mktemp)"
+    grep -v '^OPENCLAW_HOOKS_TOKEN=' "$ENV_FILE" > "$TMP" || true
+    printf 'OPENCLAW_HOOKS_TOKEN=%s\n' "$OPENCLAW_HOOKS_TOKEN" >> "$TMP"
+    cat "$TMP" > "$ENV_FILE"
+    rm -f "$TMP"
+    echo "Token added to $ENV_FILE (OPENCLAW_HOOKS_TOKEN)."
+  else
+    echo "NOTE: $ENV_FILE not found. Add OPENCLAW_HOOKS_TOKEN (value in $TOKEN_FILE) to the gateway environment yourself."
+  fi
+
+  echo "== OpenClaw config (validated with --dry-run first)"
+  openclaw config set hooks.path /hooks --dry-run
+  openclaw config set hooks.token '${OPENCLAW_HOOKS_TOKEN}' --dry-run
+  openclaw config set hooks.allowedAgentIds "[\"$AGENT\"]" --strict-json --dry-run
+  openclaw config set hooks.allowRequestSessionKey false --dry-run
+  openclaw config set hooks.enabled true --dry-run
+  echo "Dry run OK, applying."
+  openclaw config set hooks.path /hooks
+  openclaw config set hooks.token '${OPENCLAW_HOOKS_TOKEN}'
+  openclaw config set hooks.allowedAgentIds "[\"$AGENT\"]" --strict-json
+  openclaw config set hooks.allowRequestSessionKey false
+  # The running gateway may refuse to hot-apply this one (it needs the new token in its
+  # environment); the value is still saved, and a gateway restart applies it.
+  openclaw config set hooks.enabled true || true
+  hooks_enabled || { echo "hooks.enabled was not saved; check 'openclaw config get hooks.enabled'."; exit 1; }
+  RESTART_NEEDED=1
+fi
+
+echo "== bridge config"
+PORT="$(openclaw config get gateway.port 2>/dev/null | tail -1 | tr -dc '0-9' || true)"
+PORT="${PORT:-18789}"
+python3 - "$DEST/config.json" "$AGENT" "$PORT" "$TG" <<'PY'
+import json, sys
+path, agent, port, tg = sys.argv[1:5]
+cfg = json.load(open(path, encoding="utf-8"))
+n = cfg.setdefault("notify", {})
+n.update({"enabled": True, "url": f"http://127.0.0.1:{port}/hooks/agent",
+          "token_file": "hook.token", "agent_id": agent})
+n.setdefault("kinds", ["dm", "family"])
+n.setdefault("only_allowlisted", True)
+n.setdefault("max_per_hour", 10)
+if tg:
+    n.update({"deliver_channel": "telegram", "deliver_to": tg})
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2, ensure_ascii=False)
+print(f"notify on -> {n['url']} (agent {agent}, telegram {n.get('deliver_to') or 'not set'})")
+PY
+systemctl --user restart meshtastic-bridge.service
+echo
+if [ "$RESTART_NEEDED" = 1 ]; then
+  echo "Last step: restart the gateway so it loads the token:  systemctl --user restart openclaw-gateway"
+else
+  echo "No gateway restart needed."
+fi
+echo "Test: send a private radio message to the bridge node, then:  tail -n 5 $DEST/data/notifylog.jsonl"

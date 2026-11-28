@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""vmesh - talk to the local meshtastic bridge.
+
+  vmesh contacts                           allowed destinations and limits
+  vmesh send <channel|ALIAS> "text"        queue a message and wait for the result
+  vmesh inbox [--hours N] [--public] [--json] [--limit N]
+  vmesh status
+"""
+import argparse
+import datetime as dt
+import json
+import pathlib
+import sys
+import time
+import uuid
+
+BASE = pathlib.Path(__file__).resolve().parent
+DATA = BASE / "data"
+
+
+def utcnow():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def cmd_send(a):
+    name = f"{utcnow():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}.json"
+    tmp = DATA / "outbox" / f".{name}.tmp"
+    tmp.write_text(json.dumps({"to": a.to, "text": a.text,
+                               "queued": utcnow().isoformat(timespec="seconds")},
+                              ensure_ascii=False), encoding="utf-8")
+    tmp.replace(DATA / "outbox" / name)
+    deadline = time.time() + a.wait
+    while time.time() < deadline:
+        for folder in ("sent", "rejected"):
+            p = DATA / folder / name
+            if p.exists():
+                r = json.loads(p.read_text(encoding="utf-8"))
+                if r.get("status") == "sent":
+                    print(f"sent to {r.get('to')}")
+                    return 0
+                print(f"rejected: {r.get('reason')}", file=sys.stderr)
+                return 2
+        time.sleep(1)
+    print("still queued: the bridge has not picked it up (is the service running?)", file=sys.stderr)
+    return 3
+
+
+def cmd_inbox(a):
+    p = DATA / "inbox.jsonl"
+    if not p.exists():
+        print("no messages yet")
+        return 0
+    cutoff = utcnow() - dt.timedelta(hours=a.hours)
+    rows = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+            if dt.datetime.fromisoformat(r["ts"]) < cutoff:
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        if r.get("kind") == "public" and not a.public:
+            continue
+        rows.append(r)
+    rows = rows[-a.limit:]
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=1))
+        return 0
+    if not rows:
+        print("no messages in the selected window")
+    for r in rows:
+        t = dt.datetime.fromisoformat(r["ts"]).astimezone().strftime("%d/%m %H:%M")
+        print(f"{t} [{r['kind']}] {r.get('from_name') or r['from']}: {r['text']}")
+    return 0
+
+
+def cmd_contacts(a):
+    cfg = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
+    print(f"group channel: {cfg['family_channel_name']}   (vmesh send {cfg['family_channel_name']} \"...\" - everyone on the channel receives it)")
+    for alias, node in cfg["dm_allowlist"].items():
+        print(f"private:       {alias:<12} {node}   (vmesh send {alias} \"...\")")
+    print(f"limits:        {cfg['max_text_bytes']} bytes per message, {cfg['max_per_hour']}/hour, {cfg['max_per_day']}/day")
+    return 0
+
+
+def cmd_status(a):
+    p = DATA / "status.json"
+    if not p.exists():
+        print("no status yet: the bridge has not started", file=sys.stderr)
+        return 1
+    s = json.loads(p.read_text(encoding="utf-8"))
+    age = (utcnow() - dt.datetime.fromisoformat(s["updated"])).total_seconds()
+    s["status_age_s"] = int(age)
+    print(json.dumps(s, ensure_ascii=False, indent=2))
+    return 0 if s.get("connected") and age < 120 else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="vmesh")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("send")
+    s.add_argument("to")
+    s.add_argument("text")
+    s.add_argument("--wait", type=int, default=30)
+    i = sub.add_parser("inbox")
+    i.add_argument("--hours", type=float, default=24)
+    i.add_argument("--public", action="store_true")
+    i.add_argument("--json", action="store_true")
+    i.add_argument("--limit", type=int, default=50)
+    sub.add_parser("status")
+    sub.add_parser("contacts")
+    a = ap.parse_args()
+    return {"send": cmd_send, "inbox": cmd_inbox, "status": cmd_status, "contacts": cmd_contacts}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
