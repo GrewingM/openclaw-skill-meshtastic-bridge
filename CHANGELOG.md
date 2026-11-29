@@ -4,12 +4,17 @@
 
 In response to the ClawHub security audit of 2.0.2.
 
-- **Private messages stay private.** Without PKI, the firmware encrypts a direct message with the
-  key of the channel it is sent on, and the bridge used to fall back to the first sendable group,
-  or channel 0, even when that channel was open (no key, or the public default key). A DM now goes
-  out with PKI when both radios have keys, otherwise on a whitelisted group with a private key, and
-  is otherwise refused with the reason. `dm_open_fallback: true` in `config.json` restores the old
-  behaviour explicitly.
+- **Private messages stay private.** The bridge used to send a DM on the first sendable group, or
+  channel 0, even when that channel was open (no key, or the public default key), and relied on
+  the firmware to pick PKI. Now:
+  - when this node has a PKI key, a DM requests PKI explicitly (`sendData(..., pkiEncrypted=True)`),
+    so the firmware cannot fall back to channel encryption (it skips automatic PKI on channels
+    named `serial`/`gpio`, for example); while the contact's key is unknown the DM is refused with
+    the reason, since current firmware would refuse it anyway;
+  - a node without PKI (older firmware) uses a whitelisted group with a private key;
+  - an open channel, or licensed (ham) mode, is used only with `dm_open_fallback: true`.
+  Open channels are recognised by the firmware's rule, including the whole 16-byte default key
+  family. Sent records include the route used. Needs meshtastic Python 2.5+ for PKI sends.
 - **Ignored messages:** still dropped by default. With `log_ignored: true`, the docs now say the
   text is kept, and `data/ignored.jsonl` is capped (`ignored_max_bytes`, default 1 MB, one rotated
   file) instead of growing without limit.

@@ -17,7 +17,7 @@ scenario() {  # scenario <gateway.bind value> [setup-notify args...]; sets OUT, 
 echo "openclaw \$*" >> "$W/calls.log"
 if [ "\$1 \$2" = "config get" ]; then
   case "\$3" in
-    gateway.bind) cat "$W/bind" ;;
+    gateway.bind) [ "$(cat "$W/bind")" = "__FAIL__" ] && { echo "config error" >&2; exit 1; }; cat "$W/bind" ;;
     hooks.enabled) [ -f "$W/hooks-on" ] && echo true || echo false ;;
     gateway.port) echo 18789 ;;
   esac
@@ -38,6 +38,11 @@ check "gateway listening beyond loopback: refused" '[ "$RC" = 1 ] && grep -q "no
 check "  ...hooks are not enabled" '! grep -q "config set hooks" "$W/calls.log"'
 check "  ...no hook token is created" '[ ! -e "$W/dest/hook.token" ]'
 check "  ...the bridge config is untouched" 'grep -q "\"notify\": {}" "$W/dest/config.json"'
+rm -rf "$W"
+
+scenario "__FAIL__"
+check "unreadable gateway.bind: stops before any change" '[ "$RC" = 1 ] && grep -q "Could not read gateway.bind" <<<"$OUT"'
+check "  ...no hook config, no token, bridge config untouched"   '! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ] && grep -q "\"notify\": {}" "$W/dest/config.json"'
 rm -rf "$W"
 
 scenario "lan" --allow-non-loopback

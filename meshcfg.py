@@ -34,9 +34,20 @@ def channel_label(index, name):
     return name or ("Primary" if index == 0 else f"Channel {index}")
 
 
+# Meshtastic's well-known default key. The firmware expands a 1-byte key n into this key with only
+# the last byte changed, and treats every 16-byte key that matches it in the first 15 bytes as
+# public (firmware src/mesh/Channels.cpp, cryptoKeyIsPublic).
+DEFAULT_PSK = bytes([0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
+                     0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01])
+
+
 def has_open_key(psk):
-    """True if a channel key is empty (no encryption) or the 1-byte well-known default key."""
-    return len(bytes(psk)) <= 1
+    """True if anyone can read a channel with this key: no key, a 1-byte well-known key, or the
+    16-byte default key family (whatever its last byte)."""
+    key = bytes(psk)
+    if len(key) <= 1:
+        return True
+    return len(key) == len(DEFAULT_PSK) and key[:-1] == DEFAULT_PSK[:-1]
 
 
 def node_id(value):

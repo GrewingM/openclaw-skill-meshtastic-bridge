@@ -101,7 +101,7 @@ vmesh status                       # connection, counters, last heard, notificat
 | `limits` | `max_text_bytes`, `max_per_hour`, `max_per_day`, `max_queue_age_s` |
 | `log_ignored` | `true` to keep ignored messages, **including their text**, in `data/ignored.jsonl` for debugging (off by default) |
 | `ignored_max_bytes` | Size at which `data/ignored.jsonl` rotates to `ignored.1.jsonl` (default 1 MB; one older file is kept) |
-| `dm_open_fallback` | `true` lets a private message go out on an open channel (no key or the public default key, readable by anyone in range) when the contact has no PKI key and no whitelisted group has a private key. Off by default: such a message is refused |
+| `dm_open_fallback` | Only for nodes without PKI (older firmware) or in licensed (ham) mode: `true` lets a private message go out on an open channel (no key or the public default key family, readable by anyone in range) or unencrypted. Off by default: such a message is refused. With PKI, a private message always requests PKI explicitly and is refused while the contact's key is unknown |
 | `notify` | hook settings, written by `setup-notify.sh` |
 
 Configuration files from version 1 are converted automatically when they are loaded.

@@ -10,6 +10,7 @@ The whitelist lives in config.json (managed with setup.py) and is reloaded on ch
 """
 import collections
 import datetime as dt
+import inspect
 import json
 import logging
 import queue
@@ -31,6 +32,7 @@ OUTBOX, SENT, REJECTED = DATA / "outbox", DATA / "sent", DATA / "rejected"
 INBOX, SENDLOG, STATUS = DATA / "inbox.jsonl", DATA / "sendlog.jsonl", DATA / "status.json"
 NOTIFYLOG, IGNORED = DATA / "notifylog.jsonl", DATA / "ignored.jsonl"
 BROADCAST = 0xFFFFFFFF
+TEXT_MESSAGE_APP = 1  # meshtastic PortNum.TEXT_MESSAGE_APP
 
 DEFAULT_INSTRUCTIONS = (
     "This message arrived over the Meshtastic radio and was relayed by the meshtastic-bridge skill. "
@@ -342,7 +344,8 @@ class Bridge:
         return hour, day
 
     def resolve(self, to):
-        """Return (destination, channel index, label) for a whitelisted destination, or raise ValueError."""
+        """Return (destination, channel index, label, mode) for a whitelisted destination, or raise
+        ValueError. mode is "broadcast" for a group, or the DM route chosen by dm_route()."""
         if not isinstance(to, str) or not to.strip():
             raise ValueError("missing destination")
         t = to.strip().lower()
@@ -356,43 +359,76 @@ class Bridge:
             index = self.index_of(group)
             if index is None:
                 raise ValueError(f"group {group} is not a channel on the node")
-            return BROADCAST, index, group
+            return BROADCAST, index, group, "broadcast"
         for alias, c in self.cfg["contacts"].items():
             if t in (alias.lower(), c["node"]):
                 if not c["send"]:
                     raise ValueError(f"{alias} is whitelisted for receiving only")
-                return c["node"], self.dm_channel(alias, c["node"], sendable), alias
+                channel, mode = self.dm_route(alias, c["node"], sendable)
+                return c["node"], channel, alias, mode
         raise ValueError(f"destination not on the whitelist: {to}")
-    def has_pki(self, node):
-        """True when both this node and the destination have a public key (firmware 2.5+ then
-        encrypts the direct message end to end, whatever channel index it is sent on)."""
-        def key(user):
-            return bool((user or {}).get("publicKey"))
+    def node_user(self, node=None):
+        """The user record of this node (node=None) or of another node, or {}."""
         try:
-            mine = (self.iface.getMyNodeInfo() or {}).get("user") if self.iface else None
-            theirs = ((self.iface.nodes or {}).get(node) or {}).get("user") if self.iface else None
+            if not self.iface:
+                return {}
+            if node is None:
+                return (self.iface.getMyNodeInfo() or {}).get("user") or {}
+            return ((self.iface.nodes or {}).get(node) or {}).get("user") or {}
         except Exception:  # noqa: BLE001
+            return {}
+
+    def explicit_pki_supported(self):
+        """The meshtastic library can ask the firmware for PKI explicitly (sendData pkiEncrypted)."""
+        try:
+            return "pkiEncrypted" in inspect.signature(self.iface.sendData).parameters
+        except (TypeError, ValueError, AttributeError):
             return False
-        return key(mine) and key(theirs)
 
-    def dm_channel(self, alias, node, sendable):
-        """Channel index for a direct message that must stay private.
+    def dm_route(self, alias, node, sendable):
+        """(channel index, mode) for a direct message that must stay private, or raise ValueError.
 
-        Without PKI, the firmware encrypts a DM with the key of the channel it is sent on, so that
-        channel must have a private key: an open channel (no key, or the public default key) would
-        let anyone in range read it. Order: PKI, then a sendable whitelisted group with a private
-        key. Otherwise the DM is refused, unless dm_open_fallback is true in config.json.
+        - This node has a key (firmware 2.5+) and so does the contact: mode "pki". The message is
+          sent with pkiEncrypted=True, so the firmware cannot silently fall back to channel
+          encryption (it skips automatic PKI on channels named serial or gpio, for example).
+        - This node has a key but the contact's key is not known yet: refused. Current firmware
+          refuses such a DM itself, and older firmware would use channel encryption instead.
+        - This node has no key (older firmware): mode "channel" on a whitelisted group with a
+          private key. An open channel (no key or the default key family) is used only with
+          dm_open_fallback: true (mode "open").
+        - Licensed (ham) mode sends without any encryption: refused unless dm_open_fallback.
         """
-        private = [i for i in (self.index_of(g) for g in sendable) if i is not None and i not in self.open_channels]
-        if self.has_pki(node):
-            return private[0] if private else 0
+        me, them = self.node_user(), self.node_user(node)
+        fallback_ok = bool(self.cfg.get("dm_open_fallback"))
+        indexes = [i for i in (self.index_of(g) for g in sendable) if i is not None]
+        private = [i for i in indexes if i not in self.open_channels]
+        if me.get("isLicensed"):
+            if fallback_ok:
+                log.warning("DM to %s in licensed (ham) mode: sent unencrypted (dm_open_fallback)", alias)
+                return (indexes[0] if indexes else 0), "open"
+            raise ValueError(f"no private route to {alias}: the node is in licensed (ham) mode, which sends "
+                             "without encryption (set dm_open_fallback in config.json to allow it)")
+        if me.get("publicKey"):
+            if not them.get("publicKey"):
+                raise ValueError(f"no private route to {alias}: the radio has no public key for that node yet "
+                                 "(it arrives with the node's info broadcast; try again after it has been heard)")
+            if not self.explicit_pki_supported():
+                raise ValueError("the installed meshtastic Python library cannot request PKI explicitly; "
+                                 "upgrade it (pip install -U meshtastic) to send private messages")
+            return (private[0] if private else 0), "pki"
         if private:
-            return private[0]
-        if self.cfg.get("dm_open_fallback"):
+            return private[0], "channel"
+        if fallback_ok:
             log.warning("DM to %s sent on an open channel (dm_open_fallback): readable by anyone in range", alias)
-            return next((i for i in (self.index_of(g) for g in sendable) if i is not None), 0)
-        raise ValueError(f"no private route to {alias}: no PKI key is known for that node and no whitelisted "
-                         "group has a private key (set dm_open_fallback in config.json to allow an open channel)")
+            return (indexes[0] if indexes else 0), "open"
+        raise ValueError(f"no private route to {alias}: the node has no PKI key and no whitelisted group has a "
+                         "private key (set dm_open_fallback in config.json to allow an open channel)")
+
+    def transmit(self, text, dest, ch, mode):
+        if mode == "pki":
+            return self.iface.sendData(text.encode("utf-8"), destinationId=dest, portNum=TEXT_MESSAGE_APP,
+                                       channelIndex=ch, wantAck=True, pkiEncrypted=True)
+        return self.iface.sendText(text, destinationId=dest, channelIndex=ch, wantAck=True)
 
     def process_outbox(self):
         limits = self.cfg["limits"]
@@ -411,7 +447,7 @@ class Bridge:
                 queued = dt.datetime.fromisoformat(req.get("queued", iso()))
                 if (now() - queued).total_seconds() > limits["max_queue_age_s"]:
                     raise ValueError("expired: queued too long ago")
-                dest, ch, label = self.resolve(req.get("to"))
+                dest, ch, label, mode = self.resolve(req.get("to"))
                 hour, day = self.recent_sends()
                 if hour >= limits["max_per_hour"] or day >= limits["max_per_day"]:
                     raise ValueError(f"rate limit reached ({hour}/hour, {day}/day)")
@@ -423,12 +459,12 @@ class Bridge:
                 log.warning("rejected %s: %s", f.name, e)
                 continue
             try:
-                pkt = self.iface.sendText(text, destinationId=dest, channelIndex=ch, wantAck=True)
+                pkt = self.transmit(text, dest, ch, mode)
             except Exception as e:  # noqa: BLE001
                 log.warning("send failed, will retry after reconnect: %s", e)
                 self.lost.set()
                 return
-            result.update(status="sent", to=label, packet_id=getattr(pkt, "id", None))
+            result.update(status="sent", to=label, route=mode, packet_id=getattr(pkt, "id", None))
             with self.lock:
                 append_jsonl(SENDLOG, {"ts": iso(), "to": label, "text": text})
                 self.stats["tx"] += 1

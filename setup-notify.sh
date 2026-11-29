@@ -35,8 +35,14 @@ fi
 command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit 1; }
 [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
 
-# Where does the gateway listen? Unset means OpenClaw's default, loopback.
-BIND="$(openclaw config get gateway.bind 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)"
+# Where does the gateway listen? A successful read with no value means the setting is unset, i.e.
+# OpenClaw's default, loopback. A failed read stops the script before anything is changed.
+if ! BIND_RAW="$(openclaw config get gateway.bind 2>/dev/null)"; then
+  echo "Could not read gateway.bind from the OpenClaw config, so the gateway's listening address is unknown."
+  echo "Nothing was changed. Set it explicitly (openclaw config set gateway.bind loopback) and rerun."
+  exit 1
+fi
+BIND="$(printf '%s\n' "$BIND_RAW" | tail -1 | tr -d '[:space:]"')"
 case "$BIND" in
   ""|undefined|null|loopback|localhost|127.0.0.1|::1) ;;
   *)
