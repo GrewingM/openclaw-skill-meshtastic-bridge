@@ -29,7 +29,7 @@ A small always-on service (`meshtastic-bridge`) keeps a Meshtastic node connecte
 | Agent notifications (optional, off by default) | The text, sender and time of a whitelisted message are posted with a token to the OpenClaw gateway on 127.0.0.1, which starts an agent turn. | Whitelist, 10 per hour |
 | Summary delivery (optional) | The agent's summary of that turn goes to the chat you configured (for example Telegram), through OpenClaw. | Only if you set a destination |
 
-Nothing else leaves the machine. The bridge opens no ports. It runs as a systemd user service until you disable it: `systemctl --user disable --now meshtastic-bridge`. `setup-notify.sh` enables the OpenClaw hook only when the gateway listens on loopback (`gateway.bind`), unless the user passes `--allow-non-loopback`.
+Nothing else leaves the machine. The bridge opens no ports. It runs as a systemd user service until you disable it: `systemctl --user disable --now meshtastic-bridge`. `setup-notify.sh` enables the OpenClaw hook only after confirming the gateway listens on loopback (its config, its startup options and its live sockets), unless the user passes `--allow-non-loopback`.
 
 ## Commands
 
@@ -72,4 +72,4 @@ If notifications are enabled, the bridge starts an agent turn for messages from 
 
 ## Setup and removal (done by a human, never by the agent)
 
-A human installs it once with `bash install.sh`, which installs the user service and starts a configuration wizard. The wizard can change the node's radio settings and channels: it asks before each change, applies it at once, and lists what it changed if cancelled. Device permissions (a udev rule) need `sudo`; the wizard prints those commands for the user and never runs them. Uninstalling (stopping the service and deleting its files) is also a manual step. `README.md` in this skill's folder has both procedures. As rule 2 says, the agent runs none of these scripts or commands.
+A human installs it once with `bash install.sh`, which installs the user service and starts a configuration wizard. The wizard can change the node's radio settings and channels (joining a share link applies the link's radio settings too): it asks before each change, applies it at once, and lists what it changed if cancelled. Device permissions (a udev rule) need `sudo`; the wizard prints those commands for the user and never runs them. Uninstalling (stopping the service and deleting its files) is also a manual step. `README.md` in this skill's folder has both procedures. As rule 2 says, the agent runs none of these scripts or commands.

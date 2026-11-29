@@ -339,10 +339,12 @@ def step_group_channel(iface):
         time.sleep(3)
     elif i == 2:
         link = ask("Share link")
-        if not yes("Add the channels from this link to the node now? Cancelling the wizard later does not remove them.", True):
-            say("No channels added.")
+        say("A share link carries the sender's radio settings (region, modem preset) as well as channels;")
+        say("joining it applies both, even if you kept the radio settings unchanged in step 2.")
+        if not yes("Add the link's channels and apply its radio settings to the node now? Cancelling the wizard later does not undo this.", True):
+            say("Nothing added.")
             return
-        NODE_CHANGES.append("channels from a share link")
+        NODE_CHANGES.append("channels and radio (LoRa) settings from a share link")
         iface.localNode.setURL(link, addOnly=True)
         say("Channels from the link added.")
         time.sleep(3)

@@ -109,6 +109,16 @@ class DirectMessageRouting(unittest.TestCase):
         b = make_bridge({"Primary": {}, "Public2": {}, "Family": {}}, keys, my_key=False)
         self.assertEqual(b.resolve("ANNA"), (ANNA, 2, "ANNA", "channel"))
 
+    def test_legacy_dm_never_relies_on_a_private_primary(self):
+        # firmware remaps channel 0 to the contact's cached channel, which may be open
+        keys = {0: ("Primary", PRIVATE_KEY), 1: ("LongFast", b"")}
+        b = make_bridge({"Primary": {}, "LongFast": {}}, keys, my_key=False)
+        with self.assertRaisesRegex(ValueError, "no private route to ANNA"):
+            b.resolve("ANNA")
+        keys[2] = ("Family", PRIVATE_KEY)
+        b = make_bridge({"Primary": {}, "LongFast": {}, "Family": {}}, keys, my_key=False)
+        self.assertEqual(b.resolve("ANNA"), (ANNA, 2, "ANNA", "channel"))
+
     def test_expanded_default_key_counts_as_open(self):
         keys = {0: ("Primary", DEFAULT_KEY), 1: ("LongFast", DEFAULT_KEY[:-1] + b"\x02")}
         b = make_bridge({"Primary": {}, "LongFast": {}}, keys, my_key=False)

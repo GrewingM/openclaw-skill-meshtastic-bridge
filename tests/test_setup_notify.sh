@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
-# Offline test for setup-notify.sh: openclaw and systemctl are stubs that log their arguments,
-# so nothing touches a real gateway. Run: bash tests/test_setup_notify.sh
+# Offline test for setup-notify.sh: openclaw, systemctl and ss are stubs that log their arguments,
+# so nothing touches a real gateway. GATEWAY_ENV_FILE is pointed at a temporary file, so an
+# exported override can never make the script write the real gateway environment.
+# Run: bash tests/test_setup_notify.sh
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PASS=0; FAILED=0
 check() { if eval "$2"; then PASS=$((PASS+1)); echo "ok   - $1"; else FAILED=$((FAILED+1)); echo "FAIL - $1"; fi; }
 
-scenario() {  # scenario <gateway.bind value> [setup-notify args...]; sets OUT, RC, W
+# scenario <gateway.bind value> [setup-notify args...]; sets OUT, RC, W.
+# LISTEN_ADDRS (default 127.0.0.1): addresses the running gateway listens on ("" = not running).
+# UNIT_EXEC: the gateway unit's ExecStart line.
+scenario() {
   W=$(mktemp -d)
   mkdir -p "$W/bin" "$W/home/.openclaw" "$W/dest"
   echo '{"version": 2, "notify": {}}' > "$W/dest/config.json"
   : > "$W/home/.openclaw/gateway.systemd.env"
   printf '%s' "$1" > "$W/bind"; shift
+  printf '%s\n' ${LISTEN_ADDRS-127.0.0.1} > "$W/listen"
+  printf '%s' "${UNIT_EXEC-/usr/bin/node /opt/openclaw/openclaw.mjs gateway run}" > "$W/exec"
   cat > "$W/bin/openclaw" <<EOF
 #!/usr/bin/env bash
 echo "openclaw \$*" >> "$W/calls.log"
 if [ "\$1 \$2" = "config get" ]; then
   case "\$3" in
-    gateway.bind) [ "$(cat "$W/bind")" = "__FAIL__" ] && { echo "config error" >&2; exit 1; }; cat "$W/bind" ;;
+    gateway.bind) [ "\$(cat "$W/bind")" = "__FAIL__" ] && { echo "config error" >&2; exit 1; }; cat "$W/bind" ;;
     hooks.enabled) [ -f "$W/hooks-on" ] && echo true || echo false ;;
     gateway.port) echo 18789 ;;
   esac
@@ -26,34 +33,65 @@ elif [ "\$1 \$2 \$3" = "config set hooks.enabled" ] && [ "\${5:-}" != "--dry-run
 fi
 exit 0
 EOF
-  printf '#!/usr/bin/env bash\necho "systemctl $*" >> "%s/calls.log"\n' "$W" > "$W/bin/systemctl"
+  cat > "$W/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+echo "systemctl \$*" >> "$W/calls.log"
+[ "\$*" = "--user show openclaw-gateway -p ExecStart --value" ] && cat "$W/exec"
+exit 0
+EOF
+  cat > "$W/bin/ss" <<EOF
+#!/usr/bin/env bash
+while read -r a; do [ -n "\$a" ] && echo "LISTEN 0 4096 \$a:18789 0.0.0.0:*"; done < "$W/listen"
+echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
+EOF
   chmod +x "$W/bin/"*
   : > "$W/calls.log"
-  OUT=$(env HOME="$W/home" MESH_BRIDGE_HOME="$W/dest" PATH="$W/bin:$PATH" bash "$ROOT/setup-notify.sh" "$@" 2>&1)
+  OUT=$(env HOME="$W/home" GATEWAY_ENV_FILE="$W/home/.openclaw/gateway.systemd.env" MESH_BRIDGE_HOME="$W/dest" \
+        PATH="$W/bin:$PATH" bash "$ROOT/setup-notify.sh" "$@" 2>&1)
   RC=$?
 }
+unchanged='! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ] && grep -q "\"notify\": {}" "$W/dest/config.json"'
 
 scenario "lan"
-check "gateway listening beyond loopback: refused" '[ "$RC" = 1 ] && grep -q "not only on this machine" <<<"$OUT"'
-check "  ...hooks are not enabled" '! grep -q "config set hooks" "$W/calls.log"'
-check "  ...no hook token is created" '[ ! -e "$W/dest/hook.token" ]'
-check "  ...the bridge config is untouched" 'grep -q "\"notify\": {}" "$W/dest/config.json"'
+check "gateway.bind beyond loopback: refused" '[ "$RC" = 1 ] && grep -q "gateway.bind=lan" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
 rm -rf "$W"
 
 scenario "__FAIL__"
 check "unreadable gateway.bind: stops before any change" '[ "$RC" = 1 ] && grep -q "Could not read gateway.bind" <<<"$OUT"'
-check "  ...no hook config, no token, bridge config untouched"   '! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ] && grep -q "\"notify\": {}" "$W/dest/config.json"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+UNIT_EXEC="/usr/bin/node openclaw.mjs gateway run --bind lan" scenario "loopback"
+check "unit starts the gateway with --bind lan: refused" '[ "$RC" = 1 ] && grep -q "unit:--bind=lan" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+LISTEN_ADDRS="0.0.0.0" scenario "loopback"
+check "running gateway listens on 0.0.0.0: refused" '[ "$RC" = 1 ] && grep -q "listening:0.0.0.0:18789" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+LISTEN_ADDRS="" scenario "loopback"
+check "gateway not running: stops, binding unknown" '[ "$RC" = 1 ] && grep -q "Nothing is listening on the gateway port" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+LISTEN_ADDRS="127.0.0.1 [::1]" scenario "loopback"
+check "listening on 127.0.0.1 and [::1] only: accepted" '[ "$RC" = 0 ] && ! grep -q WARNING <<<"$OUT"'
 rm -rf "$W"
 
 scenario "lan" --allow-non-loopback
-check "--allow-non-loopback proceeds, with a warning" '[ "$RC" = 0 ] && grep -q "WARNING: gateway.bind" <<<"$OUT"'
+check "--allow-non-loopback proceeds, with a warning" '[ "$RC" = 0 ] && grep -q "WARNING: the gateway is reachable" <<<"$OUT"'
 check "  ...hooks enabled" 'grep -q "config set hooks.enabled true$" "$W/calls.log"'
 rm -rf "$W"
 
 for bind in "loopback" "" "127.0.0.1"; do
   scenario "$bind"
-  check "gateway.bind '${bind:-unset}' counts as loopback" '[ "$RC" = 0 ] && ! grep -q "WARNING: gateway.bind" <<<"$OUT"'
+  check "gateway.bind '${bind:-unset}' counts as loopback" '[ "$RC" = 0 ] && ! grep -q "WARNING" <<<"$OUT"'
   check "  ...notify points at 127.0.0.1" 'grep -q "http://127.0.0.1:18789/hooks/agent" "$W/dest/config.json"'
+  check "  ...the token is written to the temporary gateway env only" \
+    'grep -qF "OPENCLAW_HOOKS_TOKEN=$(cat "$W/dest/hook.token")" "$W/home/.openclaw/gateway.systemd.env"'
   check "  ...the token never appears in a command line" \
     '! grep -qF "$(cat "$W/dest/hook.token")" "$W/calls.log"'
   rm -rf "$W"

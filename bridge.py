@@ -416,13 +416,17 @@ class Bridge:
                 raise ValueError("the installed meshtastic Python library cannot request PKI explicitly; "
                                  "upgrade it (pip install -U meshtastic) to send private messages")
             return (private[0] if private else 0), "pki"
-        if private:
-            return private[0], "channel"
+        # Not channel 0: firmware remaps a DM on channel 0 to the channel it last heard the contact on,
+        # which may be open. A legacy DM therefore needs a private secondary channel.
+        private_secondary = [i for i in private if i != 0]
+        if private_secondary:
+            return private_secondary[0], "channel"
         if fallback_ok:
             log.warning("DM to %s sent on an open channel (dm_open_fallback): readable by anyone in range", alias)
             return (indexes[0] if indexes else 0), "open"
-        raise ValueError(f"no private route to {alias}: the node has no PKI key and no whitelisted group has a "
-                         "private key (set dm_open_fallback in config.json to allow an open channel)")
+        raise ValueError(f"no private route to {alias}: the node has no PKI key and no whitelisted secondary group "
+                         "has a private key (the primary channel can be remapped to an open one by the firmware; "
+                         "set dm_open_fallback in config.json to allow it)")
 
     def transmit(self, text, dest, ch, mode):
         if mode == "pki":

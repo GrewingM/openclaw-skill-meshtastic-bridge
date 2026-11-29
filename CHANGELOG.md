@@ -21,9 +21,15 @@ In response to the ClawHub security audit of 2.0.2.
 - **Setup wizard:** radio settings, new channels and share-link channels are written to the node
   only after an explicit confirmation that says cancelling will not undo them. If the wizard is
   cancelled, it lists what was already written instead of claiming "nothing saved".
-- **setup-notify.sh** checks `gateway.bind` and stops when the gateway listens beyond loopback
-  (hooks would be reachable from the network); `--allow-non-loopback` accepts that explicitly. The
-  comment that claimed "loopback only" without checking is gone.
+- **setup-notify.sh** checks the gateway's binding before changing anything: `gateway.bind`, a
+  `--bind` in the gateway's systemd unit, and the addresses the running gateway listens on. Beyond
+  loopback it stops (hooks would be reachable from the network); `--allow-non-loopback` accepts that
+  explicitly. If the binding can't be established it stops too. The comment that claimed
+  "loopback only" without checking is gone.
+- A legacy (non-PKI) DM never uses channel 0: the firmware remaps it to the channel it last heard
+  the contact on, which may be open. It needs a private secondary channel.
+- Joining a share link in the wizard says, asks for and records that the link's radio settings
+  are applied along with its channels.
 - SKILL.md declares the capabilities the scripts use (`permissions`), describes the DM routing and
   the ignored log, and says that setup, the udev rule (sudo) and uninstalling are manual steps the
   agent never runs.

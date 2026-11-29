@@ -35,26 +35,48 @@ fi
 command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit 1; }
 [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
 
-# Where does the gateway listen? A successful read with no value means the setting is unset, i.e.
-# OpenClaw's default, loopback. A failed read stops the script before anything is changed.
-if ! BIND_RAW="$(openclaw config get gateway.bind 2>/dev/null)"; then
-  echo "Could not read gateway.bind from the OpenClaw config, so the gateway's listening address is unknown."
-  echo "Nothing was changed. Set it explicitly (openclaw config set gateway.bind loopback) and rerun."
+# Where does the gateway listen? Three sources, and any address beyond loopback counts:
+#  1. gateway.bind in the OpenClaw config (a successful read with no value = default, loopback);
+#  2. a --bind option in the gateway's systemd unit, which overrides the config at startup;
+#  3. the addresses the running gateway actually listens on.
+# If any of them cannot be established, the script stops before anything is changed.
+stop_unknown() {
+  echo "$1"
+  echo "Nothing was changed."
   exit 1
+}
+is_loopback() { case "$1" in ""|undefined|null|loopback|localhost|127.*|::1|"[::1]") return 0 ;; *) return 1 ;; esac; }
+
+if ! BIND_RAW="$(openclaw config get gateway.bind 2>/dev/null)"; then
+  stop_unknown "Could not read gateway.bind from the OpenClaw config. Set it explicitly (openclaw config set gateway.bind loopback) and rerun."
 fi
 BIND="$(printf '%s\n' "$BIND_RAW" | tail -1 | tr -d '[:space:]"')"
-case "$BIND" in
-  ""|undefined|null|loopback|localhost|127.0.0.1|::1) ;;
-  *)
-    if [ "$ALLOW_NON_LOOPBACK" != 1 ]; then
-      echo "The OpenClaw gateway is set to listen on '$BIND', not only on this machine (gateway.bind)."
-      echo "Enabling hooks would make /hooks/agent reachable from the network (it still needs the hook token)."
-      echo "Set gateway.bind to loopback, or rerun with --allow-non-loopback if that exposure is intended."
-      exit 1
-    fi
-    echo "WARNING: gateway.bind is '$BIND'; hooks will be reachable from the network (token-protected) because of --allow-non-loopback."
-    ;;
-esac
+PORT="$(openclaw config get gateway.port 2>/dev/null | tail -1 | tr -dc '0-9' || true)"
+PORT="${PORT:-18789}"
+
+EXPOSED=""
+is_loopback "$BIND" || EXPOSED="$EXPOSED gateway.bind=$BIND"
+
+EXEC="$(systemctl --user show openclaw-gateway -p ExecStart --value 2>/dev/null || true)"
+UNIT_BIND="$(printf '%s\n' "$EXEC" | grep -oE -- '--bind[= ]+[^ ;]+' | head -1 | sed -E 's/--bind[= ]+//' || true)"
+[ -z "$UNIT_BIND" ] || is_loopback "$UNIT_BIND" || EXPOSED="$EXPOSED unit:--bind=$UNIT_BIND"
+
+command -v ss >/dev/null || stop_unknown "Cannot check which address the gateway listens on ('ss' from iproute2 is not installed)."
+LISTEN="$(ss -ltnH 2>/dev/null | awk -v p=":$PORT" '{a=$4; n=length(p); if (substr(a, length(a)-n+1) == p) print substr(a, 1, length(a)-n)}')"
+[ -n "$LISTEN" ] || stop_unknown "Nothing is listening on the gateway port $PORT, so its address cannot be checked. Start the gateway and rerun."
+for a in $LISTEN; do
+  is_loopback "$a" || EXPOSED="$EXPOSED listening:$a:$PORT"
+done
+
+if [ -n "$EXPOSED" ]; then
+  if [ "$ALLOW_NON_LOOPBACK" != 1 ]; then
+    echo "The OpenClaw gateway is not limited to this machine:$EXPOSED"
+    echo "Enabling hooks would make /hooks/agent reachable from the network (it still needs the hook token)."
+    echo "Limit the gateway to loopback (gateway.bind and any --bind in its unit), or rerun with --allow-non-loopback if that exposure is intended."
+    exit 1
+  fi
+  echo "WARNING: the gateway is reachable beyond loopback ($EXPOSED ); hooks will be too (token-protected), because of --allow-non-loopback."
+fi
 
 hooks_enabled() { [ "$(openclaw config get hooks.enabled 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)" = "true" ]; }
 # The token reaches grep on stdin (-f -), never as an argument, so it can't show up in process
@@ -104,8 +126,6 @@ else
 fi
 
 echo "== bridge config"
-PORT="$(openclaw config get gateway.port 2>/dev/null | tail -1 | tr -dc '0-9' || true)"
-PORT="${PORT:-18789}"
 python3 - "$DEST/config.json" "$AGENT" "$PORT" "$DCH" "$DTO" <<'PY'
 import json, sys
 path, agent, port, channel, to = sys.argv[1:6]
