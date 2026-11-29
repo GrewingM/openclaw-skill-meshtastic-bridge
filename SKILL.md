@@ -2,7 +2,7 @@
 name: meshtastic-bridge
 description: Send and read Meshtastic (LoRa mesh radio) text messages through a Meshtastic node attached to this machine (USB or Wi-Fi), limited to a whitelist of contacts and groups with size and rate limits. Optionally (off by default) a whitelisted radio message can start an agent turn whose summary goes to a chat you choose. Use when the user asks to message someone's Meshtastic radio or T-Deck, post to their family or group mesh channel, or check what has arrived over the radio.
 allowed-tools: ["exec"]
-version: 2.0.1
+version: 2.0.2
 metadata:
   openclaw:
     emoji: "📡"
