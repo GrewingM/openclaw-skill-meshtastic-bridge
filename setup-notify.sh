@@ -38,7 +38,7 @@ command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit
 # Where does the gateway listen? Three sources, and any address beyond loopback counts:
 #  1. gateway.bind in the OpenClaw config (a successful read with no value = default, loopback);
 #  2. a --bind option in the gateway's systemd unit, which overrides the config at startup;
-#  3. the addresses the running gateway actually listens on.
+#  3. every address the running gateway process (the unit's main PID) actually listens on.
 # If any of them cannot be established, the script stops before anything is changed.
 stop_unknown() {
   echo "$1"
@@ -67,12 +67,26 @@ UNIT_BIND="$(unit_opt bind)"
 UNIT_PORT="$(unit_opt port | tr -dc '0-9')"
 [ -z "$UNIT_PORT" ] || PORT="$UNIT_PORT"  # the port the gateway really uses: probed below and used for the hook URL
 
+# What the running gateway really listens on, whatever set its address or port (config, startup
+# options, environment): every listening TCP socket of the unit's main process.
 command -v ss >/dev/null || stop_unknown "Cannot check which address the gateway listens on ('ss' from iproute2 is not installed)."
-LISTEN="$(ss -ltnH 2>/dev/null | awk -v p=":$PORT" '{a=$4; n=length(p); if (substr(a, length(a)-n+1) == p) print substr(a, 1, length(a)-n)}')"
-[ -n "$LISTEN" ] || stop_unknown "Nothing is listening on the gateway port $PORT, so its address cannot be checked. Start the gateway and rerun."
-for a in $LISTEN; do
-  is_loopback "$a" || EXPOSED="$EXPOSED listening:$a:$PORT"
+GW_PID="$(systemctl --user show openclaw-gateway -p MainPID --value 2>/dev/null | tr -dc '0-9' || true)"
+[ -n "$GW_PID" ] && [ "$GW_PID" != 0 ] || stop_unknown "The openclaw-gateway user unit is not running, so its listening address cannot be checked. Start the gateway and rerun."
+SOCKETS="$(ss -ltnpH 2>/dev/null | grep -F "pid=$GW_PID," | awk '{print $4}' || true)"
+[ -n "$SOCKETS" ] || stop_unknown "The gateway process ($GW_PID) has no listening socket that can be seen, so its address cannot be checked."
+PORTS=""
+for s in $SOCKETS; do
+  addr="${s%:*}"; port="${s##*:}"
+  PORTS="$PORTS $port"
+  is_loopback "$addr" || EXPOSED="$EXPOSED listening:$s"
 done
+# The hook URL needs the port the gateway answers on: the configured or startup port if the
+# process listens there, otherwise its only listening port.
+if ! printf '%s\n' $PORTS | grep -qx "$PORT"; then
+  set -- $(printf '%s\n' $PORTS | sort -u)
+  [ "$#" = 1 ] || stop_unknown "The gateway listens on several ports ($*) and none is the configured one ($PORT), so the hook port is unclear."
+  PORT="$1"
+fi
 
 if [ -n "$EXPOSED" ]; then
   if [ "$ALLOW_NON_LOOPBACK" != 1 ]; then

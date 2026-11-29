@@ -37,12 +37,15 @@ EOF
 #!/usr/bin/env bash
 echo "systemctl \$*" >> "$W/calls.log"
 [ "\$*" = "--user show openclaw-gateway -p ExecStart --value" ] && { [ "\$(cat "$W/exec")" = "__FAIL__" ] && exit 1; cat "$W/exec"; }
+[ "\$*" = "--user show openclaw-gateway -p MainPID --value" ] && echo "${GW_PID-4242}"
 exit 0
 EOF
   cat > "$W/bin/ss" <<EOF
 #!/usr/bin/env bash
-while read -r a; do [ -n "\$a" ] && echo "LISTEN 0 4096 \$a:${LISTEN_PORT-18789} 0.0.0.0:*"; done < "$W/listen"
-echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
+while read -r a; do [ -n "\$a" ] && echo "LISTEN 0 4096 \$a:${LISTEN_PORT-18789} 0.0.0.0:* users:((\"node\",pid=4242,fd=20))"; done < "$W/listen"
+# other programs, not the gateway: never counted
+echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=99,fd=3))"
+echo "LISTEN 0 128 0.0.0.0:${LISTEN_PORT-18789}0 0.0.0.0:* users:((\"other\",pid=42420,fd=3))"
 EOF
   chmod +x "$W/bin/"*
   : > "$W/calls.log"
@@ -73,7 +76,7 @@ check "  ...nothing changed" "$unchanged"
 rm -rf "$W"
 
 LISTEN_ADDRS="" scenario "loopback"
-check "gateway not running: stops, binding unknown" '[ "$RC" = 1 ] && grep -q "Nothing is listening on the gateway port" <<<"$OUT"'
+check "gateway process has no visible socket: stops, binding unknown" '[ "$RC" = 1 ] && grep -q "has no listening socket" <<<"$OUT"'
 check "  ...nothing changed" "$unchanged"
 rm -rf "$W"
 
@@ -92,6 +95,16 @@ rm -rf "$W"
 
 UNIT_EXEC="/usr/bin/node openclaw.mjs gateway run --port=18790" LISTEN_PORT=18790 LISTEN_ADDRS="0.0.0.0" scenario "loopback"
 check "--port=N form, exposed listener on that port: refused" '[ "$RC" = 1 ] && grep -q "listening:0.0.0.0:18790" <<<"$OUT"'
+rm -rf "$W"
+
+GW_PID=0 scenario "loopback"
+check "gateway unit not running: stops" '[ "$RC" = 1 ] && grep -q "is not running" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+LISTEN_PORT=18795 scenario "loopback"
+check "port set elsewhere (environment): the gateway's own socket port is used" \
+  '[ "$RC" = 0 ] && grep -q "http://127.0.0.1:18795/hooks/agent" "$W/dest/config.json"'
 rm -rf "$W"
 
 LISTEN_ADDRS="127.0.0.1 [::1]" scenario "loopback"
