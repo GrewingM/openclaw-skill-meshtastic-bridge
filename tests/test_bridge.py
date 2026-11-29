@@ -74,9 +74,10 @@ PUBLIC_PRIMARY = {0: ("Primary", b"\x01")}
 
 class OpenKeyClassifier(unittest.TestCase):
     def test_matches_the_firmware_rule(self):
-        for key in (b"", b"\x01", b"\x05", DEFAULT_KEY, DEFAULT_KEY[:-1] + b"\x05", DEFAULT_KEY[:-1] + b"\xff"):
+        for key in (b"", b"\x01", b"\x05", DEFAULT_KEY, DEFAULT_KEY[:-1] + b"\x05", DEFAULT_KEY[:-1] + b"\xff",
+                    DEFAULT_KEY[:15]):  # truncated to 15 bytes: zero-padded by the firmware into the family
             self.assertTrue(meshcfg.has_open_key(key), key.hex())
-        for key in (PRIVATE_KEY, bytes(16), b"\x00" + DEFAULT_KEY[1:], PRIVATE_KEY[:16]):
+        for key in (PRIVATE_KEY, bytes(16), b"\x00" + DEFAULT_KEY[1:], PRIVATE_KEY[:16], PRIVATE_KEY[:8], PRIVATE_KEY[:20], DEFAULT_KEY[:2]):
             self.assertFalse(meshcfg.has_open_key(key), key.hex())
 
 
@@ -118,6 +119,12 @@ class DirectMessageRouting(unittest.TestCase):
         keys[2] = ("Family", PRIVATE_KEY)
         b = make_bridge({"Primary": {}, "LongFast": {}, "Family": {}}, keys, my_key=False)
         self.assertEqual(b.resolve("ANNA"), (ANNA, 2, "ANNA", "channel"))
+
+    def test_truncated_default_key_counts_as_open(self):
+        keys = {0: ("Primary", b"\x01"), 1: ("Short", DEFAULT_KEY[:15])}
+        b = make_bridge({"Short": {}}, keys, my_key=False)
+        with self.assertRaisesRegex(ValueError, "no private route to ANNA"):
+            b.resolve("ANNA")
 
     def test_expanded_default_key_counts_as_open(self):
         keys = {0: ("Primary", DEFAULT_KEY), 1: ("LongFast", DEFAULT_KEY[:-1] + b"\x02")}

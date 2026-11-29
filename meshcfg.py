@@ -47,6 +47,10 @@ def has_open_key(psk):
     key = bytes(psk)
     if len(key) <= 1:
         return True
+    if len(key) < len(DEFAULT_PSK):
+        # The firmware pads a short AES-128 key with zeros to 16 bytes (Channels::getKey), so a
+        # truncated default key still lands in the public family.
+        key = key.ljust(len(DEFAULT_PSK), b"\x00")
     return len(key) == len(DEFAULT_PSK) and key[:-1] == DEFAULT_PSK[:-1]
 
 

@@ -14,7 +14,7 @@ In response to the ClawHub security audit of 2.0.2.
   - a node without PKI (older firmware) uses a whitelisted group with a private key;
   - an open channel, or licensed (ham) mode, is used only with `dm_open_fallback: true`.
   Open channels are recognised by the firmware's rule, including the whole 16-byte default key
-  family. Sent records include the route used. Needs meshtastic Python 2.5+ for PKI sends.
+  family and short keys the firmware zero-pads into it. Sent records include the route used. Needs meshtastic Python 2.5+ for PKI sends.
 - **Ignored messages:** still dropped by default. With `log_ignored: true`, the docs now say the
   text is kept, and `data/ignored.jsonl` is capped (`ignored_max_bytes`, default 1 MB, one rotated
   file) instead of growing without limit.
