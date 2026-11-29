@@ -241,18 +241,28 @@ class Bridge:
         except Exception:  # noqa: BLE001
             return None
 
-    def rotate_inbox(self):
+    def rotate(self, path, max_bytes):
+        """Keep one previous generation: path -> path.1 once path grows past max_bytes."""
         try:
-            if INBOX.exists() and INBOX.stat().st_size > self.cfg.get("inbox_max_bytes", 5_000_000):
-                INBOX.replace(DATA / "inbox.1.jsonl")
+            if path.exists() and path.stat().st_size > max_bytes:
+                path.replace(path.with_name(path.stem + ".1" + path.suffix))
         except OSError as e:
-            log.warning("inbox rotation failed: %s", e)
+            log.warning("%s rotation failed: %s", path.name, e)
+
+    def rotate_inbox(self):
+        self.rotate(INBOX, self.cfg.get("inbox_max_bytes", 5_000_000))
 
     def ignore(self, from_id, channel, text, reason):
+        """Drop a message that is not on the whitelist: no notification, no inbox entry.
+
+        Only with log_ignored: true (off by default, for debugging the whitelist) is it written to
+        data/ignored.jsonl, text included, capped at ignored_max_bytes with one rotated generation.
+        """
         self.stats["ignored"] += 1
         log.debug("ignored message from %s on channel %s: %s", from_id, channel, reason)
         if self.cfg.get("log_ignored"):
             with self.lock:
+                self.rotate(IGNORED, self.cfg.get("ignored_max_bytes", 1_000_000))
                 append_jsonl(IGNORED, {"ts": iso(), "from": from_id, "channel": channel, "reason": reason, "text": text})
 
     def compose(self, rec):
@@ -351,10 +361,39 @@ class Bridge:
             if t in (alias.lower(), c["node"]):
                 if not c["send"]:
                     raise ValueError(f"{alias} is whitelisted for receiving only")
-                # DMs use PKI when both keys are known; a private group key is the fallback
-                fallback = next((self.index_of(g) for g in sendable if self.index_of(g) is not None), 0)
-                return c["node"], fallback, alias
+                return c["node"], self.dm_channel(alias, c["node"], sendable), alias
         raise ValueError(f"destination not on the whitelist: {to}")
+    def has_pki(self, node):
+        """True when both this node and the destination have a public key (firmware 2.5+ then
+        encrypts the direct message end to end, whatever channel index it is sent on)."""
+        def key(user):
+            return bool((user or {}).get("publicKey"))
+        try:
+            mine = (self.iface.getMyNodeInfo() or {}).get("user") if self.iface else None
+            theirs = ((self.iface.nodes or {}).get(node) or {}).get("user") if self.iface else None
+        except Exception:  # noqa: BLE001
+            return False
+        return key(mine) and key(theirs)
+
+    def dm_channel(self, alias, node, sendable):
+        """Channel index for a direct message that must stay private.
+
+        Without PKI, the firmware encrypts a DM with the key of the channel it is sent on, so that
+        channel must have a private key: an open channel (no key, or the public default key) would
+        let anyone in range read it. Order: PKI, then a sendable whitelisted group with a private
+        key. Otherwise the DM is refused, unless dm_open_fallback is true in config.json.
+        """
+        private = [i for i in (self.index_of(g) for g in sendable) if i is not None and i not in self.open_channels]
+        if self.has_pki(node):
+            return private[0] if private else 0
+        if private:
+            return private[0]
+        if self.cfg.get("dm_open_fallback"):
+            log.warning("DM to %s sent on an open channel (dm_open_fallback): readable by anyone in range", alias)
+            return next((i for i in (self.index_of(g) for g in sendable) if i is not None), 0)
+        raise ValueError(f"no private route to {alias}: no PKI key is known for that node and no whitelisted "
+                         "group has a private key (set dm_open_fallback in config.json to allow an open channel)")
+
     def process_outbox(self):
         limits = self.cfg["limits"]
         for f in sorted(OUTBOX.glob("*.json")):

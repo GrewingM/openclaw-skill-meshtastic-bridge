@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Lets the Meshtastic bridge start an OpenClaw agent turn when a radio message arrives.
-#   bash setup-notify.sh [--agent main] [--deliver-channel telegram --deliver-to <chat-id>]
+#   bash setup-notify.sh [--agent main] [--deliver-channel telegram --deliver-to <chat-id>] [--allow-non-loopback]
 #   (--telegram <chat-id> is a shorthand for --deliver-channel telegram --deliver-to <chat-id>)
-# It creates a dedicated hook token, enables OpenClaw hooks (loopback only), and turns on
-# notifications in the bridge config. Safe to re-run. Run it as the gateway user.
+# It creates a dedicated hook token, enables OpenClaw hooks and turns on notifications in the
+# bridge config. The bridge calls the hook on 127.0.0.1; the script first checks the gateway's
+# gateway.bind and stops if the gateway listens beyond loopback, because hooks would then be
+# reachable (token-protected) from the network. --allow-non-loopback accepts that explicitly.
+# Safe to re-run. Run it as the gateway user.
 set -euo pipefail
 DEST="${MESH_BRIDGE_HOME:-$HOME/meshtastic-bridge}"
 ENV_FILE="${GATEWAY_ENV_FILE:-$HOME/.openclaw/gateway.systemd.env}"
@@ -11,12 +14,14 @@ TOKEN_FILE="$DEST/hook.token"
 AGENT="main"
 DCH=""
 DTO=""
+ALLOW_NON_LOOPBACK=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent) AGENT="$2"; shift 2 ;;
     --telegram) DCH="telegram"; DTO="$2"; shift 2 ;;
     --deliver-channel) DCH="$2"; shift 2 ;;
     --deliver-to) DTO="$2"; shift 2 ;;
+    --allow-non-loopback) ALLOW_NON_LOOPBACK=1; shift ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
@@ -29,6 +34,21 @@ if [ -n "$DCH$DTO" ]; then
 fi
 command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit 1; }
 [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
+
+# Where does the gateway listen? Unset means OpenClaw's default, loopback.
+BIND="$(openclaw config get gateway.bind 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)"
+case "$BIND" in
+  ""|undefined|null|loopback|localhost|127.0.0.1|::1) ;;
+  *)
+    if [ "$ALLOW_NON_LOOPBACK" != 1 ]; then
+      echo "The OpenClaw gateway is set to listen on '$BIND', not only on this machine (gateway.bind)."
+      echo "Enabling hooks would make /hooks/agent reachable from the network (it still needs the hook token)."
+      echo "Set gateway.bind to loopback, or rerun with --allow-non-loopback if that exposure is intended."
+      exit 1
+    fi
+    echo "WARNING: gateway.bind is '$BIND'; hooks will be reachable from the network (token-protected) because of --allow-non-loopback."
+    ;;
+esac
 
 hooks_enabled() { [ "$(openclaw config get hooks.enabled 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)" = "true" ]; }
 # The token reaches grep on stdin (-f -), never as an argument, so it can't show up in process

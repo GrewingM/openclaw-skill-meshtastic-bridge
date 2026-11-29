@@ -79,6 +79,8 @@ def normalise(raw):
     cfg["limits"] = limits
     cfg.setdefault("inbox_max_bytes", 5_000_000)
     cfg.setdefault("log_ignored", False)
+    cfg.setdefault("ignored_max_bytes", 1_000_000)
+    cfg.setdefault("dm_open_fallback", False)
     for c in cfg["contacts"].values():
         c["node"] = node_id(c["node"])
         c.setdefault("send", True)

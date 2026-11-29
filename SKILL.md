@@ -2,7 +2,8 @@
 name: meshtastic-bridge
 description: Send and read Meshtastic (LoRa mesh radio) text messages through a Meshtastic node attached to this machine (USB or Wi-Fi), limited to a whitelist of contacts and groups with size and rate limits. Optionally (off by default) a whitelisted radio message can start an agent turn whose summary goes to a chat you choose. Use when the user asks to message someone's Meshtastic radio or T-Deck, post to their family or group mesh channel, or check what has arrived over the radio.
 allowed-tools: ["exec"]
-version: 2.0.2
+permissions: ["shell", "network", "file_read", "file_write"]
+version: 2.1.0
 metadata:
   openclaw:
     emoji: "📡"
@@ -22,12 +23,13 @@ A small always-on service (`meshtastic-bridge`) keeps a Meshtastic node connecte
 
 | Path | What happens | Limits |
 |---|---|---|
-| Radio in | The bridge keeps messages from whitelisted contacts and groups in local files (`~/meshtastic-bridge/data`). Everything else is dropped. | Whitelist |
+| Radio in | The bridge keeps messages from whitelisted contacts and groups in local files (`~/meshtastic-bridge/data`). Everything else is dropped: no inbox entry, no notification. Only if `log_ignored` is turned on in `config.json` (off by default, for debugging the whitelist) are dropped messages kept, with their text, in `data/ignored.jsonl`. | Whitelist; inbox 5 MB and ignored log 1 MB, one older file each |
+| Private messages out | A private message goes out end-to-end encrypted (PKI) when both radios have keys, otherwise on a whitelisted group channel with a private key. If neither exists the bridge refuses it rather than send it on an open channel (no key or the public default key) that anyone in range can read; `dm_open_fallback: true` in `config.json` allows that explicitly. | Whitelist |
 | Radio out | Every send, by you or by the agent, goes through the bridge. | Whitelist, 200 bytes, 6/hour, 30/day, 10-minute expiry |
 | Agent notifications (optional, off by default) | The text, sender and time of a whitelisted message are posted with a token to the OpenClaw gateway on 127.0.0.1, which starts an agent turn. | Whitelist, 10 per hour |
 | Summary delivery (optional) | The agent's summary of that turn goes to the chat you configured (for example Telegram), through OpenClaw. | Only if you set a destination |
 
-Nothing else leaves the machine. The bridge opens no ports. It runs as a systemd user service until you disable it: `systemctl --user disable --now meshtastic-bridge`.
+Nothing else leaves the machine. The bridge opens no ports. It runs as a systemd user service until you disable it: `systemctl --user disable --now meshtastic-bridge`. `setup-notify.sh` enables the OpenClaw hook only when the gateway listens on loopback (`gateway.bind`), unless the user passes `--allow-non-loopback`.
 
 ## Commands
 
@@ -68,6 +70,6 @@ If notifications are enabled, the bridge starts an agent turn for messages from 
 - "Any radio messages today?" → `vmesh inbox --hours 24` → summarise newest first, with sender and time.
 - "Add my sister's radio to the list" → explain that the user should run `~/meshtastic-bridge/setup.py allow` on the server; don't do it yourself.
 
-## Setup
+## Setup and removal (done by a human, never by the agent)
 
-A human installs it once with `bash install.sh`, which starts a configuration wizard. See `README.md` in this skill's folder.
+A human installs it once with `bash install.sh`, which installs the user service and starts a configuration wizard. The wizard can change the node's radio settings and channels: it asks before each change, applies it at once, and lists what it changed if cancelled. Device permissions (a udev rule) need `sudo`; the wizard prints those commands for the user and never runs them. Uninstalling (stopping the service and deleting its files) is also a manual step. `README.md` in this skill's folder has both procedures. As rule 2 says, the agent runs none of these scripts or commands.
