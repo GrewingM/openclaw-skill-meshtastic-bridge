@@ -36,12 +36,12 @@ EOF
   cat > "$W/bin/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "systemctl \$*" >> "$W/calls.log"
-[ "\$*" = "--user show openclaw-gateway -p ExecStart --value" ] && cat "$W/exec"
+[ "\$*" = "--user show openclaw-gateway -p ExecStart --value" ] && { [ "\$(cat "$W/exec")" = "__FAIL__" ] && exit 1; cat "$W/exec"; }
 exit 0
 EOF
   cat > "$W/bin/ss" <<EOF
 #!/usr/bin/env bash
-while read -r a; do [ -n "\$a" ] && echo "LISTEN 0 4096 \$a:18789 0.0.0.0:*"; done < "$W/listen"
+while read -r a; do [ -n "\$a" ] && echo "LISTEN 0 4096 \$a:${LISTEN_PORT-18789} 0.0.0.0:*"; done < "$W/listen"
 echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
 EOF
   chmod +x "$W/bin/"*
@@ -75,6 +75,23 @@ rm -rf "$W"
 LISTEN_ADDRS="" scenario "loopback"
 check "gateway not running: stops, binding unknown" '[ "$RC" = 1 ] && grep -q "Nothing is listening on the gateway port" <<<"$OUT"'
 check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+UNIT_EXEC="__FAIL__" scenario "loopback"
+check "unreadable gateway unit: stops, startup options unknown" '[ "$RC" = 1 ] && grep -q "start command of the openclaw-gateway user unit" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+UNIT_EXEC="" scenario "loopback"
+check "empty ExecStart: stops too" '[ "$RC" = 1 ] && grep -q "start command of the openclaw-gateway user unit" <<<"$OUT"'
+rm -rf "$W"
+
+UNIT_EXEC="/usr/bin/node openclaw.mjs gateway run --port 18790" LISTEN_PORT=18790 scenario "loopback"
+check "--port in the unit: that port is probed and used for the hook URL"   '[ "$RC" = 0 ] && grep -q "http://127.0.0.1:18790/hooks/agent" "$W/dest/config.json"'
+rm -rf "$W"
+
+UNIT_EXEC="/usr/bin/node openclaw.mjs gateway run --port=18790" LISTEN_PORT=18790 LISTEN_ADDRS="0.0.0.0" scenario "loopback"
+check "--port=N form, exposed listener on that port: refused" '[ "$RC" = 1 ] && grep -q "listening:0.0.0.0:18790" <<<"$OUT"'
 rm -rf "$W"
 
 LISTEN_ADDRS="127.0.0.1 [::1]" scenario "loopback"

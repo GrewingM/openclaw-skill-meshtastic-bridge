@@ -57,9 +57,15 @@ PORT="${PORT:-18789}"
 EXPOSED=""
 is_loopback "$BIND" || EXPOSED="$EXPOSED gateway.bind=$BIND"
 
-EXEC="$(systemctl --user show openclaw-gateway -p ExecStart --value 2>/dev/null || true)"
-UNIT_BIND="$(printf '%s\n' "$EXEC" | grep -oE -- '--bind[= ]+[^ ;]+' | head -1 | sed -E 's/--bind[= ]+//' || true)"
+# Startup options in the gateway's user unit override the saved config (--bind, --port).
+if ! EXEC="$(systemctl --user show openclaw-gateway -p ExecStart --value 2>/dev/null)" || [ -z "$EXEC" ]; then
+  stop_unknown "Could not read the start command of the openclaw-gateway user unit, so its startup options (--bind, --port) cannot be checked."
+fi
+unit_opt() { printf '%s\n' "$EXEC" | grep -oE -- "--$1[= ]+[^ ;]+" | head -1 | sed -E "s/--$1[= ]+//" || true; }
+UNIT_BIND="$(unit_opt bind)"
 [ -z "$UNIT_BIND" ] || is_loopback "$UNIT_BIND" || EXPOSED="$EXPOSED unit:--bind=$UNIT_BIND"
+UNIT_PORT="$(unit_opt port | tr -dc '0-9')"
+[ -z "$UNIT_PORT" ] || PORT="$UNIT_PORT"  # the port the gateway really uses: probed below and used for the hook URL
 
 command -v ss >/dev/null || stop_unknown "Cannot check which address the gateway listens on ('ss' from iproute2 is not installed)."
 LISTEN="$(ss -ltnH 2>/dev/null | awk -v p=":$PORT" '{a=$4; n=length(p); if (substr(a, length(a)-n+1) == p) print substr(a, 1, length(a)-n)}')"

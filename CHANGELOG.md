@@ -24,7 +24,8 @@ In response to the ClawHub security audit of 2.0.2.
 - **setup-notify.sh** checks the gateway's binding before changing anything: `gateway.bind`, a
   `--bind` in the gateway's systemd unit, and the addresses the running gateway listens on. Beyond
   loopback it stops (hooks would be reachable from the network); `--allow-non-loopback` accepts that
-  explicitly. If the binding can't be established it stops too. The comment that claimed
+  explicitly. If the binding can't be established (config or unit unreadable, gateway not
+  running) it stops too. A `--port` in the unit is the port it probes and puts in the hook URL. The comment that claimed
   "loopback only" without checking is gone.
 - A legacy (non-PKI) DM never uses channel 0: the firmware remaps it to the channel it last heard
   the contact on, which may be open. It needs a private secondary channel.
