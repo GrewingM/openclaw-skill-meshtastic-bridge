@@ -242,6 +242,20 @@ def close(iface):
         pass
 
 
+# What this run of the wizard has already written to the node. config.json is saved only at the
+# end, but node writes take effect immediately and cancelling cannot undo them, so each one is
+# confirmed first and listed if the wizard is cancelled.
+NODE_CHANGES = []
+
+
+def cancel_message():
+    if not NODE_CHANGES:
+        return "Cancelled: nothing saved, and the node was not changed."
+    return ("Cancelled: config.json was not saved. Already written to the node, and not undone:\n"
+            + "\n".join(f"  - {c}" for c in NODE_CHANGES)
+            + "\nChange them back in the Meshtastic app if you don't want them.")
+
+
 def step_radio(iface, conn):
     from meshtastic.protobuf import config_pb2
     lora_t, dev_t = config_pb2.Config.LoRaConfig, config_pb2.Config.DeviceConfig
@@ -268,6 +282,11 @@ def step_radio(iface, conn):
     roles = ["CLIENT", "CLIENT_MUTE"] + ([role_now] if role_now not in ("CLIENT", "CLIENT_MUTE") else [])
     say("CLIENT relays other people's messages. CLIENT_MUTE does not: pick it if another node of yours nearby already relays.")
     role = roles[choose("Role", roles, roles.index(role_now) + 1)]
+    summary = f"region {region}, preset {preset}, name {long_name}/{short_name}, role {role}"
+    if not yes(f"Write {summary} to the node now? It restarts, and cancelling the wizard later does not undo this.", True):
+        say("Radio settings left unchanged.")
+        return iface
+    NODE_CHANGES.append(f"radio settings: {summary}")  # recorded first: an interrupt mid-write is listed too
     node.setOwner(long_name, short_name)
     node.localConfig.device.role = dev_t.Role.Value(role)
     node.writeConfig("device")
@@ -306,16 +325,27 @@ def step_group_channel(iface):
         if slot is None:
             say("No free channel slot on the node (8 at most).")
             return
+        if not yes(f"Create channel '{name}' in slot {slot.index} on the node now? Cancelling the wizard later does not remove it.", True):
+            say("No channel created.")
+            return
         slot.settings.name = name
         slot.settings.psk = secrets.token_bytes(32)
         slot.role = channel_pb2.Channel.Role.SECONDARY
+        NODE_CHANGES.append(f"new private channel '{name}' in slot {slot.index}")
         iface.localNode.writeChannel(slot.index)
         say(f"Created channel '{name}' in slot {slot.index}. Add it to the other radios with the same name and this key:")
         say(f"   {base64.b64encode(bytes(slot.settings.psk)).decode()}")
         say("   (Meshtastic app: Channels, add a channel, paste name and key. Keep the key private.)")
         time.sleep(3)
     elif i == 2:
-        iface.localNode.setURL(ask("Share link"), addOnly=True)
+        link = ask("Share link")
+        say("A share link carries the sender's radio settings (region, modem preset) as well as channels;")
+        say("joining it applies both, even if you kept the radio settings unchanged in step 2.")
+        if not yes("Add the link's channels and apply its radio settings to the node now? Cancelling the wizard later does not undo this.", True):
+            say("Nothing added.")
+            return
+        NODE_CHANGES.append("channels and radio (LoRa) settings from a share link")
+        iface.localNode.setURL(link, addOnly=True)
         say("Channels from the link added.")
         time.sleep(3)
 
@@ -431,7 +461,8 @@ def show_status():
 
 def wizard(args):
     cfg = meshcfg.load() if meshcfg.CONFIG.exists() else meshcfg.normalise({"version": 2})
-    say("meshtastic-bridge setup. Anything you don't whitelist is ignored. Ctrl+C to quit without saving.")
+    say("meshtastic-bridge setup. Anything you don't whitelist is ignored. Ctrl+C quits without saving config.json;")
+    say("changes written to the node (radio settings, channels) ask first, apply at once and are not undone by Ctrl+C.")
     conn = step_connection(cfg)
     was_running = False
     if not args.config_only and bridge_active():
@@ -458,7 +489,7 @@ def wizard(args):
         step_limits(cfg)
         notify_args = step_notify(cfg)
     except KeyboardInterrupt:
-        say("\nCancelled: nothing saved.")
+        say("\n" + cancel_message())
         if was_running:
             systemctl("start", UNIT)
         sys.exit(130)

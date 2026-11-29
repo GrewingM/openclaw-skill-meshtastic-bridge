@@ -70,7 +70,8 @@ systemctl --user restart openclaw-gateway
 
 The script:
 - creates a dedicated hook token in `~/meshtastic-bridge/hook.token` (mode 600) and adds it to the gateway environment;
-- enables OpenClaw hooks on loopback only, restricted to one agent, with request session keys disabled. It validates the changes with `--dry-run` first, and stops if hooks are already in use for something else;
+- checks that the gateway listens on loopback only: the saved `gateway.bind` (default `loopback`), any `--bind` in the gateway's systemd unit (it overrides the config), and every address the running gateway process (the unit's main PID) actually listens on (`ss -p`), whatever set it: config, startup options or environment. The hook URL uses the configured or startup port if the gateway listens there, otherwise its only listening port. If any of them goes beyond loopback it stops, because hooks would be reachable from the network (still token-protected); `--allow-non-loopback` accepts that explicitly. If the binding can't be established (config or unit unreadable, `ss` missing, gateway not running) it stops before changing anything;
+- enables OpenClaw hooks restricted to one agent, with request session keys disabled. It validates the changes with `--dry-run` first, and stops if hooks are already in use for something else;
 - turns on `notify` in the bridge config and restarts the bridge.
 
 Each notification is an isolated agent run (`POST /hooks/agent`), with at most 10 per hour. OpenClaw wraps hook content as external data. The bridge adds the sender, the time and instructions: answer requests for information over the radio, refuse anything else. The run's summary goes to the channel you set, and results are logged in `data/notifylog.jsonl`.
@@ -98,7 +99,9 @@ vmesh status                       # connection, counters, last heard, notificat
 | `groups.NAME` | channel name as on the node (an unnamed primary channel is `Primary`): `send`, `notify`, `members_only` (accept whitelisted contacts only) |
 | `watch_nodes` | extra nodes whose "last heard" time `vmesh status` shows |
 | `limits` | `max_text_bytes`, `max_per_hour`, `max_per_day`, `max_queue_age_s` |
-| `log_ignored` | `true` to keep ignored messages in `data/ignored.jsonl` for debugging (off by default) |
+| `log_ignored` | `true` to keep ignored messages, **including their text**, in `data/ignored.jsonl` for debugging (off by default) |
+| `ignored_max_bytes` | Size at which `data/ignored.jsonl` rotates to `ignored.1.jsonl` (default 1 MB; one older file is kept) |
+| `dm_open_fallback` | Only for nodes without PKI (older firmware) or in licensed (ham) mode: `true` lets a private message go out on an open channel (no key or the public default key family, readable by anyone in range) or unencrypted. Off by default: such a message is refused. With PKI, a private message always requests PKI explicitly and is refused while the contact's key is unknown |
 | `notify` | hook settings, written by `setup-notify.sh` |
 
 Configuration files from version 1 are converted automatically when they are loaded.

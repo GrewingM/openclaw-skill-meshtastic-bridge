@@ -34,9 +34,24 @@ def channel_label(index, name):
     return name or ("Primary" if index == 0 else f"Channel {index}")
 
 
+# Meshtastic's well-known default key. The firmware expands a 1-byte key n into this key with only
+# the last byte changed, and treats every 16-byte key that matches it in the first 15 bytes as
+# public (firmware src/mesh/Channels.cpp, cryptoKeyIsPublic).
+DEFAULT_PSK = bytes([0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
+                     0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01])
+
+
 def has_open_key(psk):
-    """True if a channel key is empty (no encryption) or the 1-byte well-known default key."""
-    return len(bytes(psk)) <= 1
+    """True if anyone can read a channel with this key: no key, a 1-byte well-known key, or the
+    16-byte default key family (whatever its last byte)."""
+    key = bytes(psk)
+    if len(key) <= 1:
+        return True
+    if len(key) < len(DEFAULT_PSK):
+        # The firmware pads a short AES-128 key with zeros to 16 bytes (Channels::getKey), so a
+        # truncated default key still lands in the public family.
+        key = key.ljust(len(DEFAULT_PSK), b"\x00")
+    return len(key) == len(DEFAULT_PSK) and key[:-1] == DEFAULT_PSK[:-1]
 
 
 def node_id(value):
@@ -79,6 +94,8 @@ def normalise(raw):
     cfg["limits"] = limits
     cfg.setdefault("inbox_max_bytes", 5_000_000)
     cfg.setdefault("log_ignored", False)
+    cfg.setdefault("ignored_max_bytes", 1_000_000)
+    cfg.setdefault("dm_open_fallback", False)
     for c in cfg["contacts"].values():
         c["node"] = node_id(c["node"])
         c.setdefault("send", True)
