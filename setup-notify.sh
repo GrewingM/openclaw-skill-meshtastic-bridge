@@ -31,7 +31,9 @@ command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit
 [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
 
 hooks_enabled() { [ "$(openclaw config get hooks.enabled 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)" = "true" ]; }
-ours() { [ -s "$TOKEN_FILE" ] && [ -f "$ENV_FILE" ] && grep -qx "OPENCLAW_HOOKS_TOKEN=$(cat "$TOKEN_FILE")" "$ENV_FILE"; }
+# The token reaches grep on stdin (-f -), never as an argument, so it can't show up in process
+# listings. printf is a shell builtin, so it doesn't start a process either.
+ours() { [ -s "$TOKEN_FILE" ] && [ -f "$ENV_FILE" ] && printf 'OPENCLAW_HOOKS_TOKEN=%s\n' "$(cat "$TOKEN_FILE")" | grep -qxF -f - "$ENV_FILE"; }
 
 RESTART_NEEDED=0
 if hooks_enabled && ours; then
