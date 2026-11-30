@@ -157,12 +157,27 @@ def detect_serial():
     return found
 
 
+def write_udev_rule(rule):
+    """Save the rule in the bridge's data folder, so the user installs a file they can read first."""
+    meshcfg.DATA.mkdir(parents=True, exist_ok=True)
+    path = meshcfg.DATA / "99-meshtastic.rules"
+    path.write_text(rule + "\n", encoding="utf-8")
+    return path
+
+
+def udev_commands(rule_file):
+    """The commands the user runs, one per line: no pipes, no command chaining."""
+    return [f"sudo install -m 0644 {rule_file} {RULE_PATH}",
+            "sudo udevadm control --reload",
+            "sudo udevadm trigger --subsystem-match=tty"]
+
+
 def setup_udev(dev):
     """Print the udev rule and the commands to install it; never runs sudo itself."""
     user = getpass.getuser()
     vid, pid = (dev["vid"] or "").lower(), (dev["pid"] or "").lower()
     if not (HEX4.match(vid) and HEX4.match(pid) and USER_RE.match(user)):
-        say("Unexpected USB ids or user name: set up the device permissions by hand (see README).")
+        say("Unexpected USB ids or user name: set up the device permissions by hand (see the README: https://github.com/GrewingM/openclaw-skill-meshtastic-bridge#readme).")
         sys.exit(1)
     rule = (f'SUBSYSTEM=="tty", ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}", '
             f'SYMLINK+="meshtastic", OWNER="{user}", GROUP="dialout", MODE="0660"')
@@ -173,10 +188,12 @@ def setup_udev(dev):
     if rule in current and os.access("/dev/meshtastic", RW):
         say("udev rule already in place.")
         return
+    rule_file = write_udev_rule(rule)
     say("A udev rule gives the node a stable name, /dev/meshtastic, owned by you.")
-    say("This wizard never runs sudo. Run these two commands yourself, in another terminal:")
-    say(f"  echo '{rule}' | sudo tee {RULE_PATH}")
-    say("  sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=tty")
+    say(f"The rule is in {rule_file}. This wizard never runs sudo. Run these three commands yourself,")
+    say("one at a time, in another terminal:")
+    for cmd in udev_commands(rule_file):
+        say(f"  {cmd}")
     if current and rule not in current:
         say(f"  (the first one replaces the current {RULE_PATH})")
     while True:
@@ -436,18 +453,23 @@ def step_notify(cfg):
     if not yes("Turn agent notifications on?", bool(n.get("enabled"))):
         n["enabled"] = False
         return None
-    args = ["--agent", ask_valid("Agent id", n.get("agent_id", "main"), meshcfg.AGENT_RE,
-                                 "Letters, digits, - and _ only.")]
+    # The choices are saved in config.json; setup-notify.sh --from-config reads and checks them again,
+    # so nothing typed here is passed on a command line.
+    n["agent_id"] = ask_valid("Agent id", n.get("agent_id", "main"), meshcfg.AGENT_RE,
+                              "Letters, digits, - and _ only.")
     channel = ask("Where should the agent's summary go? Channel name (telegram, discord, whatsapp...; Enter for none)",
                   n.get("deliver_channel", ""))
+    if channel and not meshcfg.CHANNEL_RE.match(channel):
+        say("  Not a valid channel name; no summary delivery configured.")
+        channel = ""
     if channel:
-        if not meshcfg.CHANNEL_RE.match(channel):
-            say("  Not a valid channel name; no summary delivery configured.")
-            return args
-        args += ["--deliver-channel", channel,
-                 "--deliver-to", ask_valid(f"Recipient id on {channel}", n.get("deliver_to"), meshcfg.TARGET_RE,
-                                           "Letters, digits and @:._+- only.")]
-    return args
+        n["deliver_channel"] = channel
+        n["deliver_to"] = ask_valid(f"Recipient id on {channel}", n.get("deliver_to"), meshcfg.TARGET_RE,
+                                    "Letters, digits and @:._+- only.")
+    else:
+        n.pop("deliver_channel", None)
+        n.pop("deliver_to", None)
+    return True
 
 
 def show_status():
@@ -487,7 +509,7 @@ def wizard(args):
         step_groups(cfg, channels)
         step_contacts(cfg, nodes)
         step_limits(cfg)
-        notify_args = step_notify(cfg)
+        enable_notify = step_notify(cfg)
     except KeyboardInterrupt:
         say("\n" + cancel_message())
         if was_running:
@@ -502,8 +524,8 @@ def wizard(args):
     if systemctl("restart", UNIT).returncode != 0:
         say(f"Could not start {UNIT}: run install.sh first.")
         return
-    if notify_args:
-        subprocess.run(["bash", str(BASE / "setup-notify.sh"), *notify_args])
+    if enable_notify:
+        subprocess.run(["bash", str(BASE / "setup-notify.sh"), "--from-config"])
     say("Waiting 25 s for the bridge to connect...")
     time.sleep(25)
     show_status()
@@ -602,8 +624,8 @@ def main():
     a.add_argument("name", nargs="?")
     a.add_argument("node", nargs="?", help="node id for contacts, e.g. !aabbccdd")
     a.add_argument("--anyone", action="store_true", help="group: accept anyone with the channel key")
-    a.add_argument("--receive-only", action="store_true", help="the agent may not send to it")
-    a.add_argument("--no-notify", action="store_true", help="its messages don't notify the agent")
+    a.add_argument("--receive-only", action="store_true", help="receive only: the bridge never sends to it")
+    a.add_argument("--no-notify", action="store_true", help="no hook call (notification) for its messages")
     d = sub.add_parser("deny", help="remove a contact or a group")
     d.add_argument("name")
     args = ap.parse_args()

@@ -14,7 +14,7 @@ check() { if eval "$2"; then PASS=$((PASS+1)); echo "ok   - $1"; else FAILED=$((
 scenario() {
   W=$(mktemp -d)
   mkdir -p "$W/bin" "$W/home/.openclaw" "$W/dest"
-  echo '{"version": 2, "notify": {}}' > "$W/dest/config.json"
+  printf '{"version": 2, "notify": %s}\n' "${NOTIFY_JSON:-"{}"}" > "$W/dest/config.json"
   : > "$W/home/.openclaw/gateway.systemd.env"
   printf '%s' "$1" > "$W/bind"; shift
   printf '%s\n' ${LISTEN_ADDRS-127.0.0.1} > "$W/listen"
@@ -114,6 +114,23 @@ rm -rf "$W"
 scenario "lan" --allow-non-loopback
 check "--allow-non-loopback proceeds, with a warning" '[ "$RC" = 0 ] && grep -q "WARNING: the gateway is reachable" <<<"$OUT"'
 check "  ...hooks enabled" 'grep -q "config set hooks.enabled true$" "$W/calls.log"'
+rm -rf "$W"
+
+# --from-config: the setup wizard passes no values on the command line; they come from config.json.
+NOTIFY_JSON='{"agent_id": "ops", "deliver_channel": "telegram", "deliver_to": "12345"}' scenario "loopback" --from-config
+check "--from-config: agent and delivery are read from config.json" \
+  '[ "$RC" = 0 ] && grep -q "\"agent_id\": \"ops\"" "$W/dest/config.json" && grep -q "\"deliver_to\": \"12345\"" "$W/dest/config.json"'
+check "  ...that agent is the only one allowed" 'grep -qF "hooks.allowedAgentIds [\"ops\"] --strict-json" "$W/calls.log"'
+check "  ...the token file is 64 hex characters" 'grep -qxE "[0-9a-f]{64}" "$W/dest/hook.token"'
+rm -rf "$W"
+
+NOTIFY_JSON='{"agent_id": "x; touch /tmp/pwned"}' scenario "loopback" --from-config
+check "--from-config: an invalid saved agent id is refused" '[ "$RC" = 2 ] && grep -q "Invalid agent id" <<<"$OUT"'
+check "  ...nothing changed" '! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ]'
+rm -rf "$W"
+
+NOTIFY_JSON='{"agent_id": "ops", "deliver_channel": "telegram", "deliver_to": "a b"}' scenario "loopback" --from-config
+check "--from-config: an invalid saved delivery target is refused" '[ "$RC" = 2 ] && grep -q "Invalid delivery" <<<"$OUT"'
 rm -rf "$W"
 
 for bind in "loopback" "" "127.0.0.1"; do

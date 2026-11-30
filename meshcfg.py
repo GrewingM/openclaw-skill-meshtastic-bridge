@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import time
 import uuid
 
@@ -169,3 +170,74 @@ def wait_result(name, timeout=30):
                 return json.loads(p.read_text(encoding="utf-8"))
         time.sleep(1)
     return None
+
+
+# --- used by setup-notify.sh (python3 meshcfg.py <command> ...) ---
+
+def new_token(path):
+    """Create the hook token file (64 hex characters, mode 0600) unless it already holds a token."""
+    path = pathlib.Path(path)
+    if path.exists() and path.stat().st_size > 0:
+        path.chmod(0o600)
+        return False
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(secrets.token_hex(32) + "\n")
+    path.chmod(0o600)
+    return True
+
+
+def notify_settings(path):
+    """The agent id and summary delivery saved by the setup wizard: (agent, channel, to).
+    Values that don't match the allowed patterns are returned as empty strings."""
+    n = json.loads(pathlib.Path(path).read_text(encoding="utf-8")).get("notify") or {}
+    agent = str(n.get("agent_id") or "main")
+    channel, to = str(n.get("deliver_channel") or ""), str(n.get("deliver_to") or "")
+    return (agent if AGENT_RE.match(agent) else "",
+            channel if CHANNEL_RE.match(channel) else "",
+            to if TARGET_RE.match(to) else "")
+
+
+def enable_notify(path, agent, port, channel="", to=""):
+    """Turn notifications on in config.json: the hook URL on 127.0.0.1, the token file and the agent."""
+    if not (AGENT_RE.match(agent) and str(port).isdigit() and 0 < int(port) < 65536):
+        raise ValueError("invalid agent id or port")
+    if (channel or to) and not (CHANNEL_RE.match(channel) and TARGET_RE.match(to)):
+        raise ValueError("invalid delivery channel or target")
+    path = pathlib.Path(path)
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    n = cfg.setdefault("notify", {})
+    n.update({"enabled": True, "url": f"http://127.0.0.1:{int(port)}/hooks/agent",
+              "token_file": "hook.token", "agent_id": agent})
+    n.setdefault("max_per_hour", 10)
+    if channel and to:
+        n.update({"deliver_channel": channel, "deliver_to": to})
+    path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    return n
+
+
+def _main(argv):
+    """Command line for setup-notify.sh, so the shell script contains no embedded Python."""
+    usage = ("usage: meshcfg.py new-token FILE | notify-settings CONFIG | "
+             "enable-notify CONFIG AGENT PORT [CHANNEL TO]")
+    if len(argv) == 2 and argv[0] == "new-token":
+        new_token(argv[1])
+    elif len(argv) == 2 and argv[0] == "notify-settings":
+        print("\n".join(notify_settings(argv[1])))
+    elif argv[:1] == ["enable-notify"] and len(argv) in (4, 6):
+        try:
+            n = enable_notify(*argv[1:])
+        except ValueError as e:
+            print(e)
+            return 2
+        print(f"notify on -> {n['url']} (agent {n['agent_id']}, summary to "
+              f"{n.get('deliver_channel') or 'nowhere'} {n.get('deliver_to') or ''})")
+    else:
+        print(usage)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(_main(sys.argv[1:]))
