@@ -9,7 +9,11 @@ In response to the ClawScan verdict on 3.1.0 (environment proportionality: broad
   refuse to run (exit 2, nothing changed) unless stdin and stdout are a terminal, so a program or an
   agent running the script can't change the whitelist or the node's settings. Before, the wizard
   without a terminal would fall back to default answers. `setup.py list` still works anywhere.
-  SKILL.md's "never change the whitelist" rule is now enforced, not only stated.
+  This is a safety check against non-interactive runs, not an authorization boundary: a program
+  that attaches a pseudo-terminal passes it, and the account running the bridge can edit
+  `config.json` directly. To make the whitelist unchangeable for the agent, run the bridge and
+  keep `config.json` under a separate user account that the agent's account can't write to (see
+  the README).
 
 ## 3.1.0 (2026-11-30)
 

@@ -647,9 +647,11 @@ def main():
     d.add_argument("name")
     args = ap.parse_args()
     if args.cmd != "list" and not interactive():
-        # The whitelist and the node settings are changed by a person at a terminal, never by a
-        # program (or an agent) running this script: without a terminal, answers would silently
-        # fall back to defaults.
+        # The whitelist and the node settings are meant to be changed by a person at a terminal.
+        # Without one, answers would silently fall back to defaults, so a non-interactive run (a
+        # script, or an agent's plain exec) is refused. This is a safety check, not an
+        # authorization boundary: a program that attaches a pseudo-terminal passes it, and anyone
+        # with this account's shell can edit config.json anyway.
         say("setup.py changes the whitelist and the node: run it yourself in a terminal. "
             "Only 'setup.py list' works without one.")
         return 2
