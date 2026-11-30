@@ -9,3 +9,6 @@ README.md
 
 # Release history: ClawHub keeps its own per-version changelog; not used at runtime.
 CHANGELOG.md
+
+# ClawHub publishes every skill as MIT-0; the LICENSE file stays on GitHub.
+LICENSE

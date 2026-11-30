@@ -467,8 +467,13 @@ def step_notify(cfg):
         return None
     # The choices are saved in config.json; setup-notify.sh --from-config reads and checks them again,
     # so nothing typed here is passed on a command line.
-    n["agent_id"] = ask_valid("Agent id", n.get("agent_id", "main"), meshcfg.AGENT_RE,
+    say("   Radio messages are untrusted, so these turns should run on a restricted agent that can't run")
+    say("   commands or write files (see the README: \"A restricted agent for radio turns\").")
+    n["agent_id"] = ask_valid("Agent id for radio turns", n.get("agent_id", "mesh_reader"), meshcfg.AGENT_RE,
                               "Letters, digits, - and _ only.")
+    n["allow_exec_agent"] = yes("Allow an agent that can run commands? (It could answer over the radio, but a "
+                                "radio message could try to make it change things.)",
+                                bool(n.get("allow_exec_agent")))
     channel = ask("Where should the agent's summary go? Channel name (telegram, discord, whatsapp...; Enter for none)",
                   n.get("deliver_channel", ""))
     if channel and not meshcfg.CHANNEL_RE.match(channel):
