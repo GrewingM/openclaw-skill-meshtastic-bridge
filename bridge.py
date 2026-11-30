@@ -282,7 +282,7 @@ class Bridge:
         if rec.get("hops") is not None:
             signal_info.append(f"{rec['hops']} hop(s)")
         if not rec.get("alias"):
-            sender = f"{who} ({rec['from']}, not a whitelisted contact)"
+            sender = f"{who} ({rec['from']}, not a whitelisted contact; NOT verified: the name is the sender's claim)"
         elif rec.get("verified"):
             sender = f"{who} ({rec['alias']}, whitelisted contact, verified by PKI encryption)"
         elif rec["kind"] == "dm":

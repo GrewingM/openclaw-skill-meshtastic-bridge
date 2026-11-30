@@ -286,6 +286,32 @@ class SenderVerification(unittest.TestCase):
         text = b.notifier.submit.call_args[0][1]
         self.assertIn("claims to be ANNA; NOT verified: on a group channel", text)
 
+    def test_noncontact_group_sender_is_marked_not_verified(self):
+        b = self.bridge()
+        b.cfg["groups"]["Fam"]["members_only"] = False
+        b.on_text({"decoded": {"text": "hi"}, "fromId": "!0badc0de", "to": bridge.BROADCAST, "channel": 1, "id": 9})
+        text = b.notifier.submit.call_args[0][1]
+        self.assertIn("!0badc0de, not a whitelisted contact; NOT verified", text)
+
+    def test_inbox_sender_label(self):
+        label = meshcfg.sender_label
+        self.assertEqual(label({"alias": "ANNA", "from": ANNA, "from_name": "Anna", "verified": True}), "ANNA")
+        for rec in ({"alias": "ANNA", "from": ANNA, "from_name": "Anna", "verified": False},
+                    {"alias": "ANNA", "from": ANNA, "from_name": "Anna"}):  # pre-3.0.0 record: no field
+            self.assertEqual(label(rec), "Anna (claims to be ANNA; NOT verified)")
+        self.assertEqual(label({"alias": None, "from": "!0badc0de", "from_name": "X"}), "X (!0badc0de; NOT verified)")
+
+    def test_vmesh_inbox_uses_the_sender_label(self):
+        src = (ROOT / "vmesh").read_text(encoding="utf-8")
+        self.assertIn("meshcfg.sender_label(r)", src)
+        self.assertNotIn('who = r.get("alias")', src)
+
+    def test_v1_config_keeps_the_opt_ins(self):
+        cfg = meshcfg.normalise({"dm_allowlist": {"ANNA": ANNA}, "accept_unverified_dm": True, "dm_open_fallback": True})
+        self.assertIs(cfg["accept_unverified_dm"], True)
+        self.assertIs(cfg["dm_open_fallback"], True)
+        self.assertIs(meshcfg.normalise({"dm_allowlist": {}})["accept_unverified_dm"], False)
+
     def test_default_is_off_and_instructions_mention_unverified_senders(self):
         self.assertIs(meshcfg.normalise({"version": 2})["accept_unverified_dm"], False)
         self.assertIn("NOT verified", bridge.DEFAULT_INSTRUCTIONS)
