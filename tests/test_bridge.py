@@ -379,6 +379,7 @@ class SetupNotifyHandOff(unittest.TestCase):
         result, n = self.run_step(["y", "ops", "n", "telegram", "12345"])
         self.assertIs(result, True)
         self.assertEqual((n["agent_id"], n["deliver_channel"], n["deliver_to"]), ("ops", "telegram", "12345"))
+        self.assertIs(n["enabled"], False, "notifications stay off until setup-notify.sh has checked the agent")
 
     def test_invalid_channel_means_no_delivery(self):
         result, n = self.run_step(["y", "ops", "n", "Not A Channel"], {"deliver_channel": "x", "deliver_to": "y"})

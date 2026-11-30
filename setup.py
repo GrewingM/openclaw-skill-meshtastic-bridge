@@ -486,6 +486,9 @@ def step_notify(cfg):
     else:
         n.pop("deliver_channel", None)
         n.pop("deliver_to", None)
+    # Saved with notifications off: setup-notify.sh turns them on only after it has checked the
+    # agent's tool policy and the gateway, so a rejected agent never receives radio messages.
+    n["enabled"] = False
     return True
 
 
@@ -536,6 +539,8 @@ def wizard(args):
     meshcfg.save(cfg)
     say("\nSaved " + str(meshcfg.CONFIG) + ":\n" + meshcfg.describe(cfg))
     if args.config_only:
+        if enable_notify:
+            say("Notifications stay off until you run: bash ~/meshtastic-bridge/setup-notify.sh --from-config")
         return
     systemctl("daemon-reload")
     if systemctl("restart", UNIT).returncode != 0:

@@ -27,7 +27,7 @@ scenario() {
   printf '%s\n' ${LISTEN_ADDRS-127.0.0.1} > "$W/listen"
   printf '%s' "${UNIT_EXEC-/usr/bin/node /opt/openclaw/openclaw.mjs gateway run}" > "$W/exec"
   # The target agent's tool policy (agents.entries.<id>.tools.deny); __FAIL__ = unreadable.
-  printf '%s' "${AGENT_DENY-[\"group:fs\", \"group:runtime\", \"exec\", \"write\", \"process\"]}" > "$W/deny"
+  printf '%s' "${AGENT_DENY-[\"group:fs\", \"group:runtime\", \"group:sessions\", \"exec\", \"write\", \"process\"]}" > "$W/deny"
   cat > "$W/bin/openclaw" <<EOF
 #!/usr/bin/env bash
 echo "openclaw \$*" >> "$W/calls.log"
@@ -152,7 +152,12 @@ AGENT_DENY='["exec", "write"]' scenario "loopback"
 check "agent policy denying only exec and write: refused (edit, apply_patch, process stay usable)" '[ "$RC" = 1 ] && grep -q "may run commands or write files" <<<"$OUT"'
 rm -rf "$W"
 
-for deny in '["group:fs", "group:runtime"]' '["exec", "process", "write", "edit", "apply_patch"]'; do
+AGENT_DENY='["group:fs", "group:runtime"]' scenario "loopback"
+check "agent policy without session tools denied: refused (it could hand the message to another agent)" '[ "$RC" = 1 ] && grep -q "may run commands" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+for deny in '["group:fs", "group:runtime", "group:sessions"]' '["exec", "process", "write", "edit", "apply_patch", "sessions_send", "sessions_spawn"]'; do
   AGENT_DENY="$deny" scenario "loopback"
   check "agent policy $deny: accepted" '[ "$RC" = 0 ] && grep -q "agents.entries.mesh_reader.tools.deny" "$W/calls.log"'
   rm -rf "$W"

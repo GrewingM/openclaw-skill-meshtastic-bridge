@@ -62,9 +62,11 @@ if [ "$ALLOW_EXEC_AGENT" != 1 ]; then
   denied() { [[ $DENY == *"\"$1\""* ]]; }
   denies_runtime() { denied group:runtime || { denied exec && denied process; }; }
   denies_fs() { denied group:fs || { denied write && denied edit && denied apply_patch; }; }
-  if ! denies_runtime || ! denies_fs; then
+  # Cross-agent session tools would let the turn hand the message on to a less restricted agent.
+  denies_sessions() { denied group:sessions || { denied sessions_send && denied sessions_spawn; }; }
+  if ! denies_runtime || ! denies_fs || ! denies_sessions; then
     echo "Agent '$AGENT' may run commands or write files (agents.entries.$AGENT.tools.deny does not deny"
-    echo "group:runtime and group:fs (or each of their tools), or could not be read). Radio-triggered turns need a restricted agent: create one"
+    echo "group:runtime, group:fs and group:sessions (or each of their tools), or could not be read). Radio-triggered turns need a restricted agent: create one"
     echo "as described in the README (\"A restricted agent for radio turns\") and rerun with --agent <id>,"
     echo "or rerun with --allow-exec-agent if a radio message may start a turn on an agent with shell access."
     echo "Nothing was changed."
