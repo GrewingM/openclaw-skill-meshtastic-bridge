@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.1.1 (2026-11-30)
+
+In response to the ClawScan verdict on 3.1.0 (environment proportionality: broad permissions
+"could allow whitelist changes during radio-triggered agent turns").
+
+- **`setup.py` needs a person at a terminal.** `setup.py allow`, `setup.py deny` and the wizard
+  refuse to run (exit 2, nothing changed) unless stdin and stdout are a terminal, so a program or an
+  agent running the script can't change the whitelist or the node's settings. Before, the wizard
+  without a terminal would fall back to default answers. `setup.py list` still works anywhere.
+  SKILL.md's "never change the whitelist" rule is now enforced, not only stated.
+
 ## 3.1.0 (2026-11-30)
 
 3.0.0 was submitted but never became public (ClawHub's scanner did not finish); 3.1.0 contains all
