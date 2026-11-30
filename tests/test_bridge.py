@@ -327,19 +327,37 @@ class SenderVerification(unittest.TestCase):
         b.on_text({"decoded": {"text": "hi"}, "fromId": ANNA, "to": bridge.BROADCAST, "channel": 1, "id": 12})
         b.notifier.submit.assert_called_once()
 
-    def test_unverified_senders_cannot_use_up_the_verified_quota(self):
+    def notifier(self, max_per_hour):
+        """A Notifier whose worker never runs (a stalled worker), recording skips."""
         n = object.__new__(bridge.Notifier)
-        n.get_cfg = lambda: {"max_per_hour": 2}
-        n.q = bridge.queue.Queue()
+        n.get_cfg = lambda: {"max_per_hour": max_per_hour}
         n.recent = {"verified": bridge.collections.deque(), "other": bridge.collections.deque()}
-        skipped = []
-        n.record = lambda rec, status, detail=None: skipped.append((rec.get("verified"), detail))
+        n.pending = {"verified": bridge.collections.deque(), "other": bridge.collections.deque()}
+        n.cv = bridge.threading.Condition()
+        n.skipped = []
+        n.record = lambda rec, status, detail=None: n.skipped.append(detail)
+        return n
+
+    def test_unverified_senders_cannot_use_up_the_verified_quota(self):
+        n = self.notifier(2)
         for i in range(5):  # a flood of spoofed or group messages
             n.submit({"verified": False}, "x", i)
         n.submit({"verified": True}, "real", 99)
         n.submit({}, "old record without the field", 100)
-        self.assertEqual(n.q.qsize(), 3, "2 unverified + the verified one")
-        self.assertEqual([d for _, d in skipped], ["rate limit (other senders)"] * 4)
+        self.assertEqual((len(n.pending["other"]), len(n.pending["verified"])), (2, 1))
+        self.assertEqual(n.skipped, ["rate limit (other senders)"] * 4)
+
+    def test_full_unverified_queue_never_drops_or_charges_verified(self):
+        n = self.notifier(500)  # quota far above the queue bound; the worker is stalled
+        for i in range(bridge.Notifier.MAX_PENDING + 10):
+            n.submit({"verified": False}, "x", i)
+        self.assertEqual(len(n.pending["other"]), bridge.Notifier.MAX_PENDING)
+        self.assertEqual(n.skipped, ["queue full (other senders)"] * 10)
+        self.assertEqual(len(n.recent["other"]), bridge.Notifier.MAX_PENDING, "rejected ones cost no quota")
+        n.submit({"verified": True}, "real", 99)
+        self.assertEqual(len(n.pending["verified"]), 1)
+        self.assertEqual(len(n.recent["verified"]), 1)
+        self.assertEqual(n.next_item()[1], "real", "verified notifications are served first")
 
     def test_default_is_off_and_instructions_mention_unverified_senders(self):
         self.assertIs(meshcfg.normalise({"version": 2})["accept_unverified_dm"], False)

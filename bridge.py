@@ -13,7 +13,6 @@ import datetime as dt
 import inspect
 import json
 import logging
-import queue
 import signal
 import sys
 import threading
@@ -81,13 +80,16 @@ def open_interface(conn):
 
 class Notifier:
     """Posts selected incoming messages to an OpenClaw hook, off the radio thread."""
+    MAX_PENDING = 25  # waiting notifications per kind of sender
 
     def __init__(self, get_cfg):
         self.get_cfg = get_cfg
-        self.q = queue.Queue(maxsize=50)
-        # One hourly quota per kind of sender, so messages whose sender can't be proven (group
-        # messages, unverified private messages) can never use up the quota of PKI-verified ones.
+        # One hourly quota and one bounded waiting line per kind of sender, so messages whose
+        # sender can't be proven (group messages, unverified private messages) can never use up
+        # the quota or the queue space of PKI-verified ones. The worker serves verified ones first.
         self.recent = {"verified": collections.deque(), "other": collections.deque()}
+        self.pending = {"verified": collections.deque(), "other": collections.deque()}
+        self.cv = threading.Condition()
         self.last = None
         threading.Thread(target=self.worker, name="notify", daemon=True).start()
 
@@ -104,11 +106,23 @@ class Notifier:
         if len(recent) >= cfg.get("max_per_hour", 10):
             self.record(rec, "skipped", f"rate limit ({bucket} senders)")
             return
-        recent.append(t)
-        try:
-            self.q.put_nowait((rec, message, packet_id))
-        except queue.Full:
-            self.record(rec, "skipped", "queue full")
+        with self.cv:
+            if len(self.pending[bucket]) >= self.MAX_PENDING:
+                admitted = False
+            else:
+                self.pending[bucket].append((rec, message, packet_id))
+                recent.append(t)  # quota is charged only for an admitted notification
+                admitted = True
+                self.cv.notify()
+        if not admitted:
+            self.record(rec, "skipped", f"queue full ({bucket} senders)")
+
+    def next_item(self):
+        """Block until a notification is waiting; verified ones go first."""
+        with self.cv:
+            while not (self.pending["verified"] or self.pending["other"]):
+                self.cv.wait()
+            return (self.pending["verified"] or self.pending["other"]).popleft()
 
     def record(self, rec, status, detail=None):
         self.last = {"ts": iso(), "from": rec.get("from"), "kind": rec.get("kind"),
@@ -137,7 +151,7 @@ class Notifier:
 
     def worker(self):
         while True:
-            rec, message, packet_id = self.q.get()
+            rec, message, packet_id = self.next_item()
             delay = 5
             for attempt in range(4):
                 try:
