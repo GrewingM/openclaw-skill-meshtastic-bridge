@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.0.0 (2026-11-30)
+
+In response to the ClawHub ClawScan verdict on 2.1.1 ("unauthenticated radio sender IDs are treated
+as whitelist identities").
+
+- **Breaking: private messages are accepted only when PKI proves the sender.** The node id in a
+  Meshtastic packet is not authenticated: anyone with a channel key can put a whitelisted contact's
+  id there and, with notifications on, start an agent turn in that contact's name. A private message
+  is now accepted only when the firmware decrypted it with PKI, using the public key it already
+  holds for that node. Private messages without PKI (contacts on older firmware) are dropped.
+  **Migration:** if a whitelisted contact runs firmware without PKI and you accept the risk, set
+  `"accept_unverified_dm": true` in `config.json`; those messages are then marked "NOT verified".
+- Group messages: the sender can't be proven on a channel. Notifications now say the sender
+  "claims to be" the contact, and the default agent instructions say to answer only harmless
+  questions from a sender that is not verified. The README explains that `members_only` filters
+  by an unauthenticated id; the channel key is what keeps others out.
+- The inbox record has a `verified` field.
+- The setup wizard's udev step is split into small functions (no change in what it prints).
+- `CHANGELOG.md` is no longer in the ClawHub package (ClawHub keeps its own changelog).
+
 ## 2.1.1 (2026-11-30)
 
 In response to the HIGH and CRITICAL findings of the ClawHub SkillSpector scan of 2.1.0. No change

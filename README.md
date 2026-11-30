@@ -96,12 +96,13 @@ vmesh status                       # connection, counters, last heard, notificat
 |---|---|
 | `connection` | `{"type": "serial", "device": "/dev/meshtastic"}` or `{"type": "tcp", "host": "192.168.1.50", "port": 4403}` |
 | `contacts.ALIAS` | `node` (`!xxxxxxxx`), `send` (agent may message it), `notify` (its private messages notify the agent) |
-| `groups.NAME` | channel name as on the node (an unnamed primary channel is `Primary`): `send`, `notify`, `members_only` (accept whitelisted contacts only) |
+| `groups.NAME` | channel name as on the node (an unnamed primary channel is `Primary`): `send`, `notify`, `members_only` (accept whitelisted contacts only; on a channel the sender id is not authenticated, so this filters noise, while the channel key is what keeps others out) |
 | `watch_nodes` | extra nodes whose "last heard" time `vmesh status` shows |
 | `limits` | `max_text_bytes`, `max_per_hour`, `max_per_day`, `max_queue_age_s` |
 | `log_ignored` | `true` to keep ignored messages, **including their text**, in `data/ignored.jsonl` for debugging (off by default) |
 | `ignored_max_bytes` | Size at which `data/ignored.jsonl` rotates to `ignored.1.jsonl` (default 1 MB; one older file is kept) |
 | `dm_open_fallback` | Only for nodes without PKI (older firmware) or in licensed (ham) mode: `true` lets a private message go out on an open channel (no key or the public default key family, readable by anyone in range) or unencrypted. Off by default: such a message is refused. With PKI, a private message always requests PKI explicitly and is refused while the contact's key is unknown |
+| `accept_unverified_dm` | `true` also accepts private messages from whitelisted contacts that arrive without PKI encryption (older firmware). Their sender id is not authenticated, so anyone with a channel key could fake it; they are marked "NOT verified" in notifications. Off by default: only PKI-verified private messages are accepted |
 | `notify` | hook settings, written by `setup-notify.sh` |
 
 Configuration files from version 1 are converted automatically when they are loaded.

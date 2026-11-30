@@ -3,7 +3,7 @@ name: meshtastic-bridge
 description: Send and read Meshtastic (LoRa mesh radio) text messages through a Meshtastic node attached to this machine (USB or Wi-Fi), limited to a whitelist of contacts and groups with size and rate limits. Optionally (off by default) a whitelisted radio message can start an agent turn whose summary goes to a chat you choose. Use when the user asks to message someone's Meshtastic radio or T-Deck, post to their family or group mesh channel, or check what has arrived over the radio.
 allowed-tools: ["exec"]
 permissions: ["shell", "network", "file_read", "file_write"]
-version: 2.1.1
+version: 3.0.0
 metadata:
   openclaw:
     emoji: "📡"
@@ -24,6 +24,7 @@ A small always-on service (`meshtastic-bridge`) keeps a Meshtastic node connecte
 | Path | What happens | Limits |
 |---|---|---|
 | Radio in | The bridge keeps messages from whitelisted contacts and groups in local files (`~/meshtastic-bridge/data`). Everything else is dropped: no inbox entry, no notification. Only if `log_ignored` is turned on in `config.json` (off by default, for debugging the whitelist) are dropped messages kept, with their text, in `data/ignored.jsonl`. | Whitelist; inbox 5 MB and ignored log 1 MB, one older file each |
+| Sender identity | A private message from a whitelisted contact is accepted only when PKI proves the sender: the firmware decrypted it with the public key it already holds for that node. A private message without PKI (older firmware) is dropped, because the node id in a packet can be faked by anyone with a channel key; `accept_unverified_dm: true` in `config.json` accepts it, marked "NOT verified". On a group channel the sender can never be proven: notifications say the sender "claims to be" the contact. | PKI |
 | Private messages out | With current firmware (the node has a PKI key), a private message goes out end-to-end encrypted, and PKI is requested explicitly so it cannot silently fall back; if the contact's key hasn't been heard yet, the bridge refuses the message and says so. A node without PKI (older firmware) uses a whitelisted group with a private key. The bridge never uses an open channel (no key, or the public default key family) or licensed (ham) mode for a private message unless `dm_open_fallback: true` is set in `config.json`. | Whitelist |
 | Radio out | Every send, by you or by the agent, goes through the bridge. | Whitelist, 200 bytes, 6/hour, 30/day, 10-minute expiry |
 | Agent notifications (optional, off by default) | The text, sender and time of a whitelisted message are posted with a token to the OpenClaw gateway on 127.0.0.1, which starts an agent turn. | Whitelist, 10 per hour |

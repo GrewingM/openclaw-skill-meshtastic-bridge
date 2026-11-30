@@ -221,6 +221,76 @@ class SetupWizardNodeChanges(unittest.TestCase):
         self.assertEqual(setup.NODE_CHANGES, [])
 
 
+class SenderVerification(unittest.TestCase):
+    """A whitelisted contact's private message is trusted only when PKI proves the sender."""
+    ANNA_KEY = "YW5uYQ=="  # the key make_bridge(anna_key=True) puts in the node DB
+
+    def bridge(self, anna_key=True, **cfg):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        for name in ("INBOX", "IGNORED"):
+            patcher = mock.patch.object(bridge, name, tmp / f"{name.lower()}.jsonl")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        b = make_bridge({"Fam": {"members_only": True}}, {0: ("Primary", b"\x01"), 1: ("Fam", PRIVATE_KEY)},
+                        anna_key=anna_key, **cfg)
+        b.my_id = "!00000001"
+        b.stats.update(rx=0, last_rx=None)
+        b.by_node = {c["node"]: alias for alias, c in b.cfg["contacts"].items()}
+        b.notifier = types.SimpleNamespace(enabled=True, submit=mock.MagicMock())
+        b.rotate_inbox = lambda: None
+        self.inbox = tmp / "inbox.jsonl"
+        return b
+
+    def dm(self, **extra):
+        return {"decoded": {"text": "hello"}, "fromId": ANNA, "to": 1, "channel": 0, "id": 7, **extra}
+
+    def assert_ignored(self, b):
+        self.assertEqual(b.stats["ignored"], 1)
+        self.assertFalse(self.inbox.exists())
+        b.notifier.submit.assert_not_called()
+
+    def test_pki_dm_with_the_known_key_is_verified(self):
+        b = self.bridge()
+        b.on_text(self.dm(pkiEncrypted=True, publicKey=self.ANNA_KEY))
+        rec = json.loads(self.inbox.read_text())
+        self.assertIs(rec["verified"], True)
+        text = b.notifier.submit.call_args[0][1]
+        self.assertIn("ANNA, whitelisted contact, verified by PKI encryption", text)
+
+    def test_dm_without_pki_is_ignored_by_default(self):
+        b = self.bridge()
+        b.on_text(self.dm())
+        self.assert_ignored(b)
+
+    def test_pki_dm_with_another_key_is_ignored(self):
+        b = self.bridge()
+        b.on_text(self.dm(pkiEncrypted=True, publicKey="b3RoZXI="))
+        self.assert_ignored(b)
+
+    def test_pki_dm_when_the_node_has_no_key_for_the_contact_is_ignored(self):
+        b = self.bridge(anna_key=False)
+        b.on_text(self.dm(pkiEncrypted=True, publicKey=self.ANNA_KEY))
+        self.assert_ignored(b)
+
+    def test_unverified_dm_needs_the_opt_in_and_is_labelled(self):
+        b = self.bridge(accept_unverified_dm=True)
+        b.on_text(self.dm())
+        self.assertIs(json.loads(self.inbox.read_text())["verified"], False)
+        text = b.notifier.submit.call_args[0][1]
+        self.assertIn("claims to be ANNA; NOT verified", text)
+        self.assertNotIn("whitelisted contact, verified", text)
+
+    def test_group_message_sender_is_labelled_as_a_claim(self):
+        b = self.bridge()
+        b.on_text({"decoded": {"text": "hi all"}, "fromId": ANNA, "to": bridge.BROADCAST, "channel": 1, "id": 8})
+        text = b.notifier.submit.call_args[0][1]
+        self.assertIn("claims to be ANNA; NOT verified: on a group channel", text)
+
+    def test_default_is_off_and_instructions_mention_unverified_senders(self):
+        self.assertIs(meshcfg.normalise({"version": 2})["accept_unverified_dm"], False)
+        self.assertIn("NOT verified", bridge.DEFAULT_INSTRUCTIONS)
+
+
 class SetupNotifyHandOff(unittest.TestCase):
     """The wizard passes nothing the user typed to setup-notify.sh on its command line."""
 
@@ -272,6 +342,15 @@ class UdevInstructions(unittest.TestCase):
             for op in ("|", "&&", ";", "`", "$("):
                 self.assertNotIn(op, c)
         self.assertEqual(cmds[0], f"sudo install -m 0644 {shlex.quote(str(path))} {setup.RULE_PATH}")
+
+    def test_printed_steps_are_the_three_commands(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        out = []
+        with mock.patch.object(meshcfg, "DATA", tmp / "data"), mock.patch.object(setup, "say", out.append):
+            setup.print_udev_steps('SUBSYSTEM=="tty"', "")
+        cmds = [line.strip() for line in out if line.startswith("  sudo ")]
+        self.assertEqual(cmds, setup.udev_commands(tmp / "data" / "99-meshtastic.rules"))
+        self.assertTrue((tmp / "data" / "99-meshtastic.rules").exists())
 
     def test_rule_file_path_is_quoted_for_the_shell(self):
         odd = pathlib.PurePosixPath("/tmp/mesh bridge;$(id)/data/99-meshtastic.rules")

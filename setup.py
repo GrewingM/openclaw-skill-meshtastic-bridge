@@ -189,7 +189,13 @@ def setup_udev(dev):
         current = ""
     if rule in current and os.access("/dev/meshtastic", RW):
         say("udev rule already in place.")
-        return
+    else:
+        print_udev_steps(rule, current)
+        wait_for_device()
+
+
+def print_udev_steps(rule, current):
+    """Save the rule and print the commands that install it; the user runs them."""
     rule_file = write_udev_rule(rule)
     say("A udev rule gives the node a stable name, /dev/meshtastic, owned by you.")
     say(f"The rule is in {rule_file}. This wizard never runs sudo. Run these three commands yourself,")
@@ -198,6 +204,10 @@ def setup_udev(dev):
         say(f"  {cmd}")
     if current and rule not in current:
         say(f"  (the first one replaces the current {RULE_PATH})")
+
+
+def wait_for_device():
+    """Wait until /dev/meshtastic exists and is accessible, or the user quits."""
     while True:
         if ask("Press Enter when done, or type q to quit", "").lower() == "q":
             sys.exit(0)
