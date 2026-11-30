@@ -71,7 +71,7 @@ systemctl --user restart openclaw-gateway
 The script:
 - creates a dedicated hook token in `~/meshtastic-bridge/hook.token` (mode 600) and adds it to the gateway environment;
 - checks that the gateway listens on loopback only: the saved `gateway.bind` (default `loopback`), any `--bind` in the gateway's systemd unit (it overrides the config), and every address the running gateway process (the unit's main PID) actually listens on (`ss -p`), whatever set it: config, startup options or environment. The hook URL uses the configured or startup port if the gateway listens there, otherwise its only listening port. If any of them goes beyond loopback it stops, because hooks would be reachable from the network (still token-protected); `--allow-non-loopback` accepts that explicitly. If the binding can't be established (config or unit unreadable, `ss` missing, gateway not running) it stops before changing anything;
-- checks that the agent's OpenClaw tool policy (`agents.entries.<id>.tools.deny`) denies `exec` (or `group:runtime`) and `write` (or `group:fs`), and stops before changing anything otherwise; `--allow-exec-agent` accepts an agent with those tools explicitly;
+- checks that the agent's OpenClaw tool policy (`agents.entries.<id>.tools.deny`) denies `group:runtime` (or all of `exec`, `process`) and `group:fs` (or all of `write`, `edit`, `apply_patch`), and stops before changing anything otherwise; `--allow-exec-agent` accepts an agent with those tools explicitly;
 - enables OpenClaw hooks restricted to that one agent, with request session keys disabled. It validates the changes with `--dry-run` first, and stops if hooks are already in use for something else;
 - turns on `notify` in the bridge config and restarts the bridge.
 

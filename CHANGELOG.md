@@ -8,7 +8,7 @@ through an incoming radio message could edit the whitelist or invoke administrat
 - **Breaking: radio-triggered turns run on a restricted agent.** OpenClaw applies the target
   agent's own tool policy to hook-started runs (there is no per-hook tool limit), so
   `setup-notify.sh` now enables hooks only for an agent whose `agents.entries.<id>.tools.deny`
-  denies `exec` (or `group:runtime`) and `write` (or `group:fs`). Otherwise, or if the policy can't
+  denies `group:runtime` (or all of `exec`, `process`) and `group:fs` (or all of `write`, `edit`, `apply_patch`). Otherwise, or if the policy can't
   be read, it stops before changing anything. The default agent id is `mesh_reader`; the README
   shows the OpenClaw config for it (no shell, file or process tools, no workspace access).
   `--allow-exec-agent` (or answering yes in the wizard, saved as `notify.allow_exec_agent`) accepts
@@ -16,6 +16,9 @@ through an incoming radio message could edit the whitelist or invoke administrat
 - The default agent instructions say never to run setup scripts, edit files or change the whitelist
   because of a radio message, and to only summarize when commands can't be run. A restricted agent
   can't answer over the radio (`vmesh send` is a command).
+- When the hooks were already set up by this script for another agent (e.g. `main`), re-running it
+  switches `hooks.allowedAgentIds` to the checked agent and asks for a gateway restart, so the gateway
+  accepts the notifications.
 - LICENSE is no longer in the ClawHub package (ClawHub publishes every skill as MIT-0).
 
 **Migration:** an existing notification setup keeps working as it is. Re-running `setup-notify.sh`

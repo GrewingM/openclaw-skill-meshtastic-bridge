@@ -58,10 +58,13 @@ command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit
 # over the radio with vmesh).
 if [ "$ALLOW_EXEC_AGENT" != 1 ]; then
   DENY="$(openclaw config get "agents.entries.$AGENT.tools.deny" 2>/dev/null || true)"
-  denies() { local t; for t in "$@"; do [[ $DENY == *"\"$t\""* ]] && return 0; done; return 1; }
-  if ! denies exec group:runtime || ! denies write group:fs; then
+  # denied NAME: is NAME listed in the deny list? A whole group counts, or every tool in it.
+  denied() { [[ $DENY == *"\"$1\""* ]]; }
+  denies_runtime() { denied group:runtime || { denied exec && denied process; }; }
+  denies_fs() { denied group:fs || { denied write && denied edit && denied apply_patch; }; }
+  if ! denies_runtime || ! denies_fs; then
     echo "Agent '$AGENT' may run commands or write files (agents.entries.$AGENT.tools.deny does not deny"
-    echo "exec and write, or could not be read). Radio-triggered turns need a restricted agent: create one"
+    echo "group:runtime and group:fs (or each of their tools), or could not be read). Radio-triggered turns need a restricted agent: create one"
     echo "as described in the README (\"A restricted agent for radio turns\") and rerun with --agent <id>,"
     echo "or rerun with --allow-exec-agent if a radio message may start a turn on an agent with shell access."
     echo "Nothing was changed."
@@ -161,7 +164,17 @@ ours() {
 
 RESTART_NEEDED=0
 if hooks_enabled && ours; then
-  echo "== OpenClaw hooks already set up by this script: leaving the gateway config as it is."
+  echo "== OpenClaw hooks already set up by this script."
+  # The hook may only start turns on the agent checked above; switching agents (e.g. from main to
+  # mesh_reader) must update the gateway's allowlist too, or it would reject the notifications.
+  WANT="[\"$AGENT\"]"
+  HAVE="$(openclaw config get hooks.allowedAgentIds 2>/dev/null || true)"
+  if [ "$(last_value "$HAVE")" != "$(last_value "$WANT")" ]; then
+    openclaw config set hooks.allowedAgentIds "$WANT" --strict-json --dry-run
+    openclaw config set hooks.allowedAgentIds "$WANT" --strict-json
+    echo "Hook agent allowlist set to $WANT."
+    RESTART_NEEDED=1
+  fi
 elif hooks_enabled; then
   echo "OpenClaw hooks are already enabled for something else. To avoid breaking that setup, this script stops here."
   echo "Point the bridge at your existing hook by hand: see 'Notify your agent' in the README: https://github.com/GrewingM/openclaw-skill-meshtastic-bridge#readme"

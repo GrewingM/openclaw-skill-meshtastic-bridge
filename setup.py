@@ -473,7 +473,7 @@ def step_notify(cfg):
                               "Letters, digits, - and _ only.")
     n["allow_exec_agent"] = yes("Allow an agent that can run commands? (It could answer over the radio, but a "
                                 "radio message could try to make it change things.)",
-                                bool(n.get("allow_exec_agent")))
+                                n.get("allow_exec_agent") is True)
     channel = ask("Where should the agent's summary go? Channel name (telegram, discord, whatsapp...; Enter for none)",
                   n.get("deliver_channel", ""))
     if channel and not meshcfg.CHANNEL_RE.match(channel):

@@ -392,6 +392,9 @@ class SetupNotifyHandOff(unittest.TestCase):
         self.assertIs(n["allow_exec_agent"], False)
         _, n = self.run_step(["y", "ops", "y", ""])
         self.assertIs(n["allow_exec_agent"], True)
+        for saved in ("yes", "false", 1, "true"):  # only a literal true counts as an earlier opt-in
+            _, n = self.run_step(["y", "ops", "", ""], {"allow_exec_agent": saved})
+            self.assertIs(n["allow_exec_agent"], False, repr(saved))
 
     def test_default_instructions_forbid_setup_and_file_changes(self):
         text = bridge.DEFAULT_INSTRUCTIONS
