@@ -5,6 +5,7 @@ Run: python -m unittest discover -s tests
 """
 import json
 import pathlib
+import shlex
 import sys
 import tempfile
 import types
@@ -270,7 +271,12 @@ class UdevInstructions(unittest.TestCase):
             self.assertTrue(c.startswith("sudo "), c)
             for op in ("|", "&&", ";", "`", "$("):
                 self.assertNotIn(op, c)
-        self.assertEqual(cmds[0], f"sudo install -m 0644 {path} {setup.RULE_PATH}")
+        self.assertEqual(cmds[0], f"sudo install -m 0644 {shlex.quote(str(path))} {setup.RULE_PATH}")
+
+    def test_rule_file_path_is_quoted_for_the_shell(self):
+        odd = pathlib.PurePosixPath("/tmp/mesh bridge;$(id)/data/99-meshtastic.rules")
+        cmd = setup.udev_commands(odd)[0]
+        self.assertEqual(shlex.split(cmd), ["sudo", "install", "-m", "0644", str(odd), setup.RULE_PATH])
 
     def test_rules_example_chains_no_commands(self):
         text = (ROOT / "99-meshtastic.rules.example").read_text(encoding="utf-8")
@@ -307,12 +313,24 @@ class MeshcfgCommandLine(unittest.TestCase):
                 meshcfg.enable_notify(self.cfg, *args)
         self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["notify"], {})
 
-    def test_notify_settings_blanks_invalid_values(self):
-        self.cfg.write_text(json.dumps({"notify": {"agent_id": "x; y", "deliver_channel": "telegram",
-                                                   "deliver_to": "12345"}}), encoding="utf-8")
-        self.assertEqual(meshcfg.notify_settings(self.cfg), ("", "telegram", "12345"))
-        self.cfg.write_text(json.dumps({"notify": {}}), encoding="utf-8")
-        self.assertEqual(meshcfg.notify_settings(self.cfg), ("main", "", ""))
+    def settings(self, notify):
+        self.cfg.write_text(json.dumps({"notify": notify}), encoding="utf-8")
+        return meshcfg.notify_settings(self.cfg)
+
+    def test_notify_settings_defaults_only_for_missing_keys(self):
+        self.assertEqual(self.settings({}), ("main", "", ""))
+        self.assertEqual(self.settings({"agent_id": "ops", "deliver_channel": "telegram", "deliver_to": "12345"}),
+                         ("ops", "telegram", "12345"))
+
+    def test_notify_settings_marks_invalid_values_instead_of_defaulting(self):
+        bad = meshcfg.INVALID
+        for agent in ("x; y", "", False, 0, None, ["main"]):
+            self.assertEqual(self.settings({"agent_id": agent})[0], bad, repr(agent))
+        self.assertEqual(self.settings({"deliver_channel": "Tele Gram", "deliver_to": "12345"})[1:], (bad, "12345"))
+        self.assertEqual(self.settings({"deliver_channel": "telegram", "deliver_to": "a b"})[1:], ("telegram", bad))
+        self.assertEqual(self.settings({"deliver_channel": "telegram", "deliver_to": 12345})[2], bad)
+        for pattern in (meshcfg.AGENT_RE, meshcfg.CHANNEL_RE, meshcfg.TARGET_RE):
+            self.assertIsNone(pattern.match(bad))
 
 
 if __name__ == "__main__":

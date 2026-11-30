@@ -129,6 +129,18 @@ check "--from-config: an invalid saved agent id is refused" '[ "$RC" = 2 ] && gr
 check "  ...nothing changed" '! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ]'
 rm -rf "$W"
 
+for agent in '""' 'false' '0'; do
+  NOTIFY_JSON="{\"agent_id\": $agent}" scenario "loopback" --from-config
+  check "--from-config: saved agent id $agent is refused, not replaced by main" '[ "$RC" = 2 ] && grep -q "Invalid agent id" <<<"$OUT"'
+  check "  ...nothing changed" '! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ]'
+  rm -rf "$W"
+done
+
+NOTIFY_JSON='{"agent_id": "ops", "deliver_channel": "Tele Gram", "deliver_to": "a b"}' scenario "loopback" --from-config
+check "--from-config: two invalid delivery values are refused, not dropped" '[ "$RC" = 2 ] && grep -q "Invalid delivery" <<<"$OUT"'
+check "  ...nothing changed" '! grep -q "config set" "$W/calls.log"'
+rm -rf "$W"
+
 NOTIFY_JSON='{"agent_id": "ops", "deliver_channel": "telegram", "deliver_to": "a b"}' scenario "loopback" --from-config
 check "--from-config: an invalid saved delivery target is refused" '[ "$RC" = 2 ] && grep -q "Invalid delivery" <<<"$OUT"'
 rm -rf "$W"

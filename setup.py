@@ -23,6 +23,7 @@ import os
 import pathlib
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -167,7 +168,8 @@ def write_udev_rule(rule):
 
 def udev_commands(rule_file):
     """The commands the user runs, one per line: no pipes, no command chaining."""
-    return [f"sudo install -m 0644 {rule_file} {RULE_PATH}",
+    # Quoted, so a data folder with spaces or shell characters stays one argument when pasted.
+    return [f"sudo install -m 0644 {shlex.quote(str(rule_file))} {RULE_PATH}",
             "sudo udevadm control --reload",
             "sudo udevadm trigger --subsystem-match=tty"]
 
