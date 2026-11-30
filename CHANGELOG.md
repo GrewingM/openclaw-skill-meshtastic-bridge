@@ -23,7 +23,8 @@ through an incoming radio message could edit the whitelist or invoke administrat
 
 **Migration:** an existing notification setup keeps working as it is. Re-running `setup-notify.sh`
 (or the wizard) now needs a restricted agent: add `mesh_reader` as shown in the README and pass
-`--agent mesh_reader`, or pass `--allow-exec-agent` to keep using an agent that can run commands.
+`--agent mesh_reader`, or pass `--agent <your current agent> --allow-exec-agent` to keep using an agent that
+can run commands (`--allow-exec-agent` only skips the check).
 
 ## 3.1.1 (2026-11-30)
 

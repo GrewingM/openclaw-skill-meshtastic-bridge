@@ -169,7 +169,8 @@ if hooks_enabled && ours; then
   # mesh_reader) must update the gateway's allowlist too, or it would reject the notifications.
   WANT="[\"$AGENT\"]"
   HAVE="$(openclaw config get hooks.allowedAgentIds 2>/dev/null || true)"
-  if [ "$(last_value "$HAVE")" != "$(last_value "$WANT")" ]; then
+  # Compare whole values with all whitespace removed (the CLI prints arrays as indented JSON).
+  if [ "${HAVE//[[:space:]]/}" != "$WANT" ]; then
     openclaw config set hooks.allowedAgentIds "$WANT" --strict-json --dry-run
     openclaw config set hooks.allowedAgentIds "$WANT" --strict-json
     echo "Hook agent allowlist set to $WANT."

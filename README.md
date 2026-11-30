@@ -86,7 +86,7 @@ Add an agent to your OpenClaw config that has no shell, file or process tools an
 ```json5
 agents: {
   entries: {
-    main: {},   // your existing agent(s) and bindings stay as they are
+    main: { default: true },   // your existing agent: keep its settings and bindings, mark it the default
     mesh_reader: {
       workspace: "~/.openclaw/workspace-mesh-reader",
       sandbox: { mode: "all", scope: "session", workspaceAccess: "none" },
@@ -104,7 +104,7 @@ openclaw config validate
 openclaw sandbox explain --agent mesh_reader
 ```
 
-Adding a second agent can make your agent roster explicit: keep your existing channel bindings for `main` (see OpenClaw's multi-agent docs). The restricted agent summarizes radio messages for you but can't answer over the radio, because `vmesh send` is a command. If you want radio replies from the agent, run `setup-notify.sh --allow-exec-agent` (the wizard asks): the agent can then run commands, and a radio message could try to make it change things, so only do this with a narrow agent.
+Adding a second agent can make your agent roster explicit: keep your existing channel bindings for `main` (see OpenClaw's multi-agent docs). The restricted agent summarizes radio messages for you but can't answer over the radio, because `vmesh send` is a command. If you want radio replies from the agent, point the hook at an agent that already has command access: `setup-notify.sh --agent <agent-id> --allow-exec-agent` (the wizard asks); `--allow-exec-agent` only skips the check, it grants no tools. That agent can run commands, and a radio message could try to make it change things, so only do this with a narrow agent.
 
 ## Using vmesh
 

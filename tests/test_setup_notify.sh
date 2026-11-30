@@ -175,7 +175,7 @@ check "hooks already ours for main: the allowlist is switched to the checked age
 check "  ...and a gateway restart is requested" 'grep -q "restart the gateway" <<<"$OUT"'
 rm -rf "$W"
 
-PRE_OWNED='["mesh_reader"]' scenario "loopback"
+PRE_OWNED=$'[\n  "mesh_reader"\n]' scenario "loopback"  # the CLI prints arrays as indented JSON
 check "hooks already ours for this agent: allowlist left as is"   '[ "$RC" = 0 ] && ! grep -q "config set hooks.allowedAgentIds" "$W/calls.log" && grep -q "No gateway restart needed" <<<"$OUT"'
 rm -rf "$W"
 
