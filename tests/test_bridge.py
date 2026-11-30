@@ -376,15 +376,31 @@ class SetupNotifyHandOff(unittest.TestCase):
         return result, cfg["notify"]
 
     def test_choices_are_saved_in_the_config(self):
-        result, n = self.run_step(["y", "ops", "telegram", "12345"])
+        result, n = self.run_step(["y", "ops", "n", "telegram", "12345"])
         self.assertIs(result, True)
         self.assertEqual((n["agent_id"], n["deliver_channel"], n["deliver_to"]), ("ops", "telegram", "12345"))
+        self.assertIs(n["enabled"], False, "notifications stay off until setup-notify.sh has checked the agent")
 
     def test_invalid_channel_means_no_delivery(self):
-        result, n = self.run_step(["y", "ops", "Not A Channel"], {"deliver_channel": "x", "deliver_to": "y"})
+        result, n = self.run_step(["y", "ops", "n", "Not A Channel"], {"deliver_channel": "x", "deliver_to": "y"})
         self.assertIs(result, True)
         self.assertNotIn("deliver_channel", n)
         self.assertNotIn("deliver_to", n)
+
+    def test_restricted_agent_is_the_default_and_exec_is_opt_in(self):
+        _, n = self.run_step(["y", "", "", ""])  # Enter everywhere: defaults
+        self.assertEqual(n["agent_id"], "mesh_reader")
+        self.assertIs(n["allow_exec_agent"], False)
+        _, n = self.run_step(["y", "ops", "y", ""])
+        self.assertIs(n["allow_exec_agent"], True)
+        for saved in ("yes", "false", 1, "true"):  # only a literal true counts as an earlier opt-in
+            _, n = self.run_step(["y", "ops", "", ""], {"allow_exec_agent": saved})
+            self.assertIs(n["allow_exec_agent"], False, repr(saved))
+
+    def test_default_instructions_forbid_setup_and_file_changes(self):
+        text = bridge.DEFAULT_INSTRUCTIONS
+        self.assertIn("Never run setup scripts, edit files or change the radio whitelist", text)
+        self.assertIn("If you cannot run commands, only summarize", text)
 
     def test_declined_turns_notifications_off(self):
         result, n = self.run_step(["n"], {"enabled": True})
@@ -510,16 +526,16 @@ class MeshcfgCommandLine(unittest.TestCase):
         return meshcfg.notify_settings(self.cfg)
 
     def test_notify_settings_defaults_only_for_missing_keys(self):
-        self.assertEqual(self.settings({}), ("main", "", ""))
+        self.assertEqual(self.settings({}), ("mesh_reader", "", "", "0"))
         self.assertEqual(self.settings({"agent_id": "ops", "deliver_channel": "telegram", "deliver_to": "12345"}),
-                         ("ops", "telegram", "12345"))
+                         ("ops", "telegram", "12345", "0"))
 
     def test_notify_settings_marks_invalid_values_instead_of_defaulting(self):
         bad = meshcfg.INVALID
         for agent in ("x; y", "", False, 0, None, ["main"]):
             self.assertEqual(self.settings({"agent_id": agent})[0], bad, repr(agent))
-        self.assertEqual(self.settings({"deliver_channel": "Tele Gram", "deliver_to": "12345"})[1:], (bad, "12345"))
-        self.assertEqual(self.settings({"deliver_channel": "telegram", "deliver_to": "a b"})[1:], ("telegram", bad))
+        self.assertEqual(self.settings({"deliver_channel": "Tele Gram", "deliver_to": "12345"})[1:3], (bad, "12345"))
+        self.assertEqual(self.settings({"deliver_channel": "telegram", "deliver_to": "a b"})[1:3], ("telegram", bad))
         self.assertEqual(self.settings({"deliver_channel": "telegram", "deliver_to": 12345})[2], bad)
         for pattern in (meshcfg.AGENT_RE, meshcfg.CHANNEL_RE, meshcfg.TARGET_RE):
             self.assertIsNone(pattern.match(bad))

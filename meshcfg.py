@@ -212,7 +212,7 @@ def new_token(path):
 
 def notify_settings(path):
     """The agent id and summary delivery saved by the setup wizard: (agent, channel, to).
-    A missing agent id means "main" and missing delivery fields mean no delivery. Any value that is
+    A missing agent id means "mesh_reader" and missing delivery fields mean no delivery. Any value that is
     present but not valid is returned as INVALID, which setup-notify.sh's checks reject, so a bad
     saved value stops the script instead of being replaced by a default."""
     n = json.loads(pathlib.Path(path).read_text(encoding="utf-8")).get("notify") or {}
@@ -223,9 +223,10 @@ def notify_settings(path):
         value = n[key]
         return value if isinstance(value, str) and pattern.fullmatch(value) else INVALID
 
-    return (field("agent_id", AGENT_RE, "main"),
+    return (field("agent_id", AGENT_RE, "mesh_reader"),
             field("deliver_channel", CHANNEL_RE, ""),
-            field("deliver_to", TARGET_RE, ""))
+            field("deliver_to", TARGET_RE, ""),
+            "1" if n.get("allow_exec_agent") is True else "0")
 
 
 # Matches none of AGENT_RE, CHANNEL_RE, TARGET_RE (or the same checks in setup-notify.sh).

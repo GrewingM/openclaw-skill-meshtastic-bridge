@@ -1,5 +1,34 @@
 # Changelog
 
+## 4.0.0 (2026-11-30)
+
+In response to the ClawScan verdict on 3.1.1 (environment proportionality: "an agent compromised
+through an incoming radio message could edit the whitelist or invoke administrative scripts").
+
+- **Breaking: radio-triggered turns run on a restricted agent.** OpenClaw applies the target
+  agent's own tool policy to hook-started runs (there is no per-hook tool limit), so
+  `setup-notify.sh` now enables hooks only for an agent whose `agents.entries.<id>.tools.deny`
+  denies `group:runtime` (or all of `exec`, `process`) `group:fs` (or all of `write`, `edit`, `apply_patch`) and `group:sessions` (or both `sessions_send`,
+  `sessions_spawn`). Otherwise, or if the policy can't
+  be read, it stops before changing anything. The default agent id is `mesh_reader`; the README
+  shows the OpenClaw config for it (no shell, file or process tools, no workspace access).
+  `--allow-exec-agent` (or answering yes in the wizard, saved as `notify.allow_exec_agent`) accepts
+  an agent with those tools explicitly.
+- The default agent instructions say never to run setup scripts, edit files or change the whitelist
+  because of a radio message, and to only summarize when commands can't be run. A restricted agent
+  can't answer over the radio (`vmesh send` is a command).
+- When the hooks were already set up by this script for another agent (e.g. `main`), re-running it
+  switches `hooks.allowedAgentIds` to the checked agent and asks for a gateway restart, so the gateway
+  accepts the notifications.
+- The wizard saves the notification settings with notifications off; `setup-notify.sh` turns them on
+  only after its checks pass (with `--config-only`, run it yourself afterwards).
+- LICENSE is no longer in the ClawHub package (ClawHub publishes every skill as MIT-0).
+
+**Migration:** an existing notification setup keeps working as it is. Re-running `setup-notify.sh`
+(or the wizard) now needs a restricted agent: add `mesh_reader` as shown in the README and pass
+`--agent mesh_reader`, or pass `--agent <your current agent> --allow-exec-agent` to keep using an agent that
+can run commands (`--allow-exec-agent` only skips the check).
+
 ## 3.1.1 (2026-11-30)
 
 In response to the ClawScan verdict on 3.1.0 (environment proportionality: broad permissions

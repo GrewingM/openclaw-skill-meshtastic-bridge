@@ -16,9 +16,18 @@ scenario() {
   mkdir -p "$W/bin" "$W/home/.openclaw" "$W/dest"
   printf '{"version": 2, "notify": %s}\n' "${NOTIFY_JSON:-"{}"}" > "$W/dest/config.json"
   printf '%s' "${ENV_INIT:-}" > "$W/home/.openclaw/gateway.systemd.env"
+  # PRE_OWNED=<allowlist>: hooks were already set up by this script, for the agents in <allowlist>.
+  if [ -n "${PRE_OWNED:-}" ]; then
+    printf '%064d\n' 7 > "$W/dest/hook.token"
+    printf 'OPENCLAW_HOOKS_TOKEN=%s\n' "$(cat "$W/dest/hook.token")" >> "$W/home/.openclaw/gateway.systemd.env"
+    touch "$W/hooks-on"
+    printf '%s' "$PRE_OWNED" > "$W/allowed"
+  fi
   printf '%s' "$1" > "$W/bind"; shift
   printf '%s\n' ${LISTEN_ADDRS-127.0.0.1} > "$W/listen"
   printf '%s' "${UNIT_EXEC-/usr/bin/node /opt/openclaw/openclaw.mjs gateway run}" > "$W/exec"
+  # The target agent's tool policy (agents.entries.<id>.tools.deny); __FAIL__ = unreadable.
+  printf '%s' "${AGENT_DENY-[\"group:fs\", \"group:runtime\", \"group:sessions\", \"exec\", \"write\", \"process\"]}" > "$W/deny"
   cat > "$W/bin/openclaw" <<EOF
 #!/usr/bin/env bash
 echo "openclaw \$*" >> "$W/calls.log"
@@ -27,6 +36,8 @@ if [ "\$1 \$2" = "config get" ]; then
     gateway.bind) [ "\$(cat "$W/bind")" = "__FAIL__" ] && { echo "config error" >&2; exit 1; }; cat "$W/bind" ;;
     hooks.enabled) [ -f "$W/hooks-on" ] && echo true || echo false ;;
     gateway.port) echo 18789 ;;
+    hooks.allowedAgentIds) cat "$W/allowed" 2>/dev/null || echo '["main"]' ;;
+    agents.entries.*.tools.deny) [ "\$(cat "$W/deny")" = "__FAIL__" ] && exit 1; cat "$W/deny" ;;
   esac
 elif [ "\$1 \$2 \$3" = "config set hooks.enabled" ] && [ "\${5:-}" != "--dry-run" ]; then
   touch "$W/hooks-on"
@@ -129,9 +140,53 @@ check "--from-config: an invalid saved agent id is refused" '[ "$RC" = 2 ] && gr
 check "  ...nothing changed" '! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ]'
 rm -rf "$W"
 
+# The agent for radio-triggered turns must deny exec and file writes in its OpenClaw tool policy.
+for deny in '[]' '["exec"]' '["group:fs"]' '__FAIL__'; do
+  AGENT_DENY="$deny" scenario "loopback"
+  check "agent policy $deny: refused, it may run commands or write files" '[ "$RC" = 1 ] && grep -q "may run commands or write files" <<<"$OUT"'
+  check "  ...nothing changed" "$unchanged"
+  rm -rf "$W"
+done
+
+AGENT_DENY='["exec", "write"]' scenario "loopback"
+check "agent policy denying only exec and write: refused (edit, apply_patch, process stay usable)" '[ "$RC" = 1 ] && grep -q "may run commands or write files" <<<"$OUT"'
+rm -rf "$W"
+
+AGENT_DENY='["group:fs", "group:runtime"]' scenario "loopback"
+check "agent policy without session tools denied: refused (it could hand the message to another agent)" '[ "$RC" = 1 ] && grep -q "may run commands" <<<"$OUT"'
+check "  ...nothing changed" "$unchanged"
+rm -rf "$W"
+
+for deny in '["group:fs", "group:runtime", "group:sessions"]' '["exec", "process", "write", "edit", "apply_patch", "sessions_send", "sessions_spawn"]'; do
+  AGENT_DENY="$deny" scenario "loopback"
+  check "agent policy $deny: accepted" '[ "$RC" = 0 ] && grep -q "agents.entries.mesh_reader.tools.deny" "$W/calls.log"'
+  rm -rf "$W"
+done
+
+AGENT_DENY='[]' scenario "loopback" --allow-exec-agent
+check "--allow-exec-agent: an unrestricted agent is accepted, with a warning" '[ "$RC" = 0 ] && grep -q "WARNING: --allow-exec-agent" <<<"$OUT"'
+rm -rf "$W"
+
+AGENT_DENY='[]' NOTIFY_JSON='{"agent_id": "ops", "allow_exec_agent": true}' scenario "loopback" --from-config
+check "--from-config: the saved allow_exec_agent opt-in is honoured" '[ "$RC" = 0 ] && grep -q "WARNING: --allow-exec-agent" <<<"$OUT"'
+rm -rf "$W"
+
+AGENT_DENY='[]' NOTIFY_JSON='{"agent_id": "ops", "allow_exec_agent": "yes"}' scenario "loopback" --from-config
+check "--from-config: allow_exec_agent must be literally true" '[ "$RC" = 1 ] && grep -q "may run commands" <<<"$OUT"'
+rm -rf "$W"
+
+PRE_OWNED='["main"]' scenario "loopback"
+check "hooks already ours for main: the allowlist is switched to the checked agent"   '[ "$RC" = 0 ] && grep -qF "config set hooks.allowedAgentIds [\"mesh_reader\"] --strict-json" "$W/calls.log"'
+check "  ...and a gateway restart is requested" 'grep -q "restart the gateway" <<<"$OUT"'
+rm -rf "$W"
+
+PRE_OWNED=$'[\n  "mesh_reader"\n]' scenario "loopback"  # the CLI prints arrays as indented JSON
+check "hooks already ours for this agent: allowlist left as is"   '[ "$RC" = 0 ] && ! grep -q "config set hooks.allowedAgentIds" "$W/calls.log" && grep -q "No gateway restart needed" <<<"$OUT"'
+rm -rf "$W"
+
 for agent in '""' 'false' '0'; do
   NOTIFY_JSON="{\"agent_id\": $agent}" scenario "loopback" --from-config
-  check "--from-config: saved agent id $agent is refused, not replaced by main" '[ "$RC" = 2 ] && grep -q "Invalid agent id" <<<"$OUT"'
+  check "--from-config: saved agent id $agent is refused, not replaced by the default" '[ "$RC" = 2 ] && grep -q "Invalid agent id" <<<"$OUT"'
   check "  ...nothing changed" '! grep -q "config set" "$W/calls.log" && [ ! -e "$W/dest/hook.token" ]'
   rm -rf "$W"
 done

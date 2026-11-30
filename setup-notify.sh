@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Lets the Meshtastic bridge start an OpenClaw agent turn when a radio message arrives.
-#   bash setup-notify.sh [--agent main] [--deliver-channel telegram --deliver-to <chat-id>] [--allow-non-loopback]
+#   bash setup-notify.sh [--agent mesh_reader] [--deliver-channel telegram --deliver-to <chat-id>]
+#                        [--allow-non-loopback] [--allow-exec-agent]
 #   (--telegram <chat-id> is a shorthand for --deliver-channel telegram --deliver-to <chat-id>)
 #   bash setup-notify.sh --from-config   (as above, with the agent and delivery saved by setup.py)
 # It creates a dedicated hook token, enables OpenClaw hooks and turns on notifications in the
@@ -12,10 +13,11 @@ set -euo pipefail
 DEST="${MESH_BRIDGE_HOME:-$HOME/meshtastic-bridge}"
 ENV_FILE="${GATEWAY_ENV_FILE:-$HOME/.openclaw/gateway.systemd.env}"
 TOKEN_FILE="$DEST/hook.token"
-AGENT="main"
+AGENT="mesh_reader"
 DCH=""
 DTO=""
 ALLOW_NON_LOOPBACK=0
+ALLOW_EXEC_AGENT=0
 FROM_CONFIG=0
 # Config helpers (token file, notify settings) live in meshcfg.py next to this script.
 MESHCFG="$(cd "$(dirname "$0")" && pwd)/meshcfg.py"
@@ -27,6 +29,7 @@ while [ $# -gt 0 ]; do
     --deliver-channel) DCH="$2"; shift 2 ;;
     --deliver-to) DTO="$2"; shift 2 ;;
     --allow-non-loopback) ALLOW_NON_LOOPBACK=1; shift ;;
+    --allow-exec-agent) ALLOW_EXEC_AGENT=1; shift ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
@@ -36,7 +39,8 @@ done
 # settings the wizard saved in config.json; they are checked below like command-line values.
 if [ "$FROM_CONFIG" = 1 ]; then
   [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
-  { read -r AGENT; read -r DCH; read -r DTO; } < <(python3 "$MESHCFG" notify-settings "$DEST/config.json")
+  { read -r AGENT; read -r DCH; read -r DTO; read -r SAVED_ALLOW_EXEC; } < <(python3 "$MESHCFG" notify-settings "$DEST/config.json")
+  [ "$SAVED_ALLOW_EXEC" = 1 ] && ALLOW_EXEC_AGENT=1
 fi
 [[ "$AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || { echo "Invalid agent id: $AGENT"; exit 2; }
 if [ -n "$DCH$DTO" ]; then
@@ -45,6 +49,32 @@ if [ -n "$DCH$DTO" ]; then
 fi
 command -v openclaw >/dev/null || { echo "openclaw CLI not found on PATH."; exit 1; }
 [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
+
+# A radio message is untrusted input, and anyone with a channel key can send one. The agent that
+# handles radio-triggered turns must therefore not be able to run commands or write files (it
+# could otherwise be talked into changing the whitelist or running the setup scripts). Its OpenClaw
+# tool policy must deny exec and file writes; see the README, "A restricted agent for radio
+# turns". --allow-exec-agent accepts an agent with those tools explicitly (it can then also answer
+# over the radio with vmesh).
+if [ "$ALLOW_EXEC_AGENT" != 1 ]; then
+  DENY="$(openclaw config get "agents.entries.$AGENT.tools.deny" 2>/dev/null || true)"
+  # denied NAME: is NAME listed in the deny list? A whole group counts, or every tool in it.
+  denied() { [[ $DENY == *"\"$1\""* ]]; }
+  denies_runtime() { denied group:runtime || { denied exec && denied process; }; }
+  denies_fs() { denied group:fs || { denied write && denied edit && denied apply_patch; }; }
+  # Cross-agent session tools would let the turn hand the message on to a less restricted agent.
+  denies_sessions() { denied group:sessions || { denied sessions_send && denied sessions_spawn; }; }
+  if ! denies_runtime || ! denies_fs || ! denies_sessions; then
+    echo "Agent '$AGENT' may run commands or write files (agents.entries.$AGENT.tools.deny does not deny"
+    echo "group:runtime, group:fs and group:sessions (or each of their tools), or could not be read). Radio-triggered turns need a restricted agent: create one"
+    echo "as described in the README (\"A restricted agent for radio turns\") and rerun with --agent <id>,"
+    echo "or rerun with --allow-exec-agent if a radio message may start a turn on an agent with shell access."
+    echo "Nothing was changed."
+    exit 1
+  fi
+else
+  echo "WARNING: --allow-exec-agent: radio messages start turns on '$AGENT', which can run commands and write files."
+fi
 
 # Where does the gateway listen? Three sources, and any address beyond loopback counts:
 #  1. gateway.bind in the OpenClaw config (a successful read with no value = default, loopback);
@@ -136,7 +166,18 @@ ours() {
 
 RESTART_NEEDED=0
 if hooks_enabled && ours; then
-  echo "== OpenClaw hooks already set up by this script: leaving the gateway config as it is."
+  echo "== OpenClaw hooks already set up by this script."
+  # The hook may only start turns on the agent checked above; switching agents (e.g. from main to
+  # mesh_reader) must update the gateway's allowlist too, or it would reject the notifications.
+  WANT="[\"$AGENT\"]"
+  HAVE="$(openclaw config get hooks.allowedAgentIds 2>/dev/null || true)"
+  # Compare whole values with all whitespace removed (the CLI prints arrays as indented JSON).
+  if [ "${HAVE//[[:space:]]/}" != "$WANT" ]; then
+    openclaw config set hooks.allowedAgentIds "$WANT" --strict-json --dry-run
+    openclaw config set hooks.allowedAgentIds "$WANT" --strict-json
+    echo "Hook agent allowlist set to $WANT."
+    RESTART_NEEDED=1
+  fi
 elif hooks_enabled; then
   echo "OpenClaw hooks are already enabled for something else. To avoid breaking that setup, this script stops here."
   echo "Point the bridge at your existing hook by hand: see 'Notify your agent' in the README: https://github.com/GrewingM/openclaw-skill-meshtastic-bridge#readme"
