@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.1.0 (2026-11-30)
+
+3.0.0 was submitted but never became public (ClawHub's scanner did not finish); 3.1.0 contains all
+of it plus the following, in response to the A.I.G finding on 3.0.0 ("spoofable sender IDs bypass
+members-only group admission", including using up the notification quota).
+
+- **Separate notification quotas.** PKI-verified private messages and everything else (group
+  messages, unverified senders, records without the `verified` field) each have their own hourly
+  quota (`notify.max_per_hour`, 10 by default), so a flood of spoofed or group messages can no
+  longer suppress the notification of a verified private message.
+- **Open channels start no agent turns by default.** A group message on an open channel (no key
+  or the public default key family) can come from anyone in range under any name. It is still kept
+  in the inbox, but it notifies the agent only with `"notify_open_channels": true` in
+  `config.json`. **Migration:** set it if you relied on notifications from a public channel.
+- `members_only` stays a filter by the claimed sender id; on a private channel the channel key is
+  what keeps others out (documented in the README since 3.0.0).
+
 ## 3.0.0 (2026-11-30)
 
 In response to the ClawHub ClawScan verdict on 2.1.1 ("unauthenticated radio sender IDs are treated

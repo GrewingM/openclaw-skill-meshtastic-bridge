@@ -74,7 +74,7 @@ The script:
 - enables OpenClaw hooks restricted to one agent, with request session keys disabled. It validates the changes with `--dry-run` first, and stops if hooks are already in use for something else;
 - turns on `notify` in the bridge config and restarts the bridge.
 
-Each notification is an isolated agent run (`POST /hooks/agent`), with at most 10 per hour. OpenClaw wraps hook content as external data. The bridge adds the sender, the time and instructions: answer requests for information over the radio, refuse anything else. The run's summary goes to the channel you set, and results are logged in `data/notifylog.jsonl`.
+Each notification is an isolated agent run (`POST /hooks/agent`), with at most 10 per hour for PKI-verified private messages and, separately, at most 10 per hour for everything else (group messages, unverified senders), so unverified traffic can't crowd out verified notifications. OpenClaw wraps hook content as external data. The bridge adds the sender, the time and instructions: answer requests for information over the radio, refuse anything else. The run's summary goes to the channel you set, and results are logged in `data/notifylog.jsonl`.
 
 Hook-triggered runs keep the agent's tools. If your agent can do a lot (email, smart home, files), consider pointing `notify.agent_id` at a restricted agent.
 
@@ -103,6 +103,7 @@ vmesh status                       # connection, counters, last heard, notificat
 | `ignored_max_bytes` | Size at which `data/ignored.jsonl` rotates to `ignored.1.jsonl` (default 1 MB; one older file is kept) |
 | `dm_open_fallback` | Only for nodes without PKI (older firmware) or in licensed (ham) mode: `true` lets a private message go out on an open channel (no key or the public default key family, readable by anyone in range) or unencrypted. Off by default: such a message is refused. With PKI, a private message always requests PKI explicitly and is refused while the contact's key is unknown |
 | `accept_unverified_dm` | `true` also accepts private messages from whitelisted contacts that arrive without PKI encryption (older firmware). Their sender id is not authenticated, so anyone with a channel key could fake it; they are marked "NOT verified" in notifications. Off by default: only PKI-verified private messages are accepted |
+| `notify_open_channels` | `true` lets group messages on an open channel (no key or the public default key family) start agent turns. Anyone in range can post there under any name. Off by default: such messages are kept in the inbox only |
 | `notify` | hook settings, written by `setup-notify.sh` |
 
 Configuration files from version 1 are converted automatically when they are loaded.
