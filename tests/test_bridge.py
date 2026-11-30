@@ -5,6 +5,7 @@ Run: python -m unittest discover -s tests
 """
 import json
 import pathlib
+import shlex
 import sys
 import tempfile
 import types
@@ -218,6 +219,118 @@ class SetupWizardNodeChanges(unittest.TestCase):
         node.writeChannel.assert_not_called()
         self.assertEqual(slot.settings.name, "")
         self.assertEqual(setup.NODE_CHANGES, [])
+
+
+class SetupNotifyHandOff(unittest.TestCase):
+    """The wizard passes nothing the user typed to setup-notify.sh on its command line."""
+
+    def run_step(self, answers, notify=None):
+        cfg = {"notify": dict(notify or {})}
+        it = iter(answers)
+        with mock.patch("builtins.input", lambda *_: next(it)), mock.patch.object(setup, "say"), \
+                mock.patch.object(setup.shutil, "which", lambda _: "/usr/bin/openclaw"):
+            result = setup.step_notify(cfg)
+        return result, cfg["notify"]
+
+    def test_choices_are_saved_in_the_config(self):
+        result, n = self.run_step(["y", "ops", "telegram", "12345"])
+        self.assertIs(result, True)
+        self.assertEqual((n["agent_id"], n["deliver_channel"], n["deliver_to"]), ("ops", "telegram", "12345"))
+
+    def test_invalid_channel_means_no_delivery(self):
+        result, n = self.run_step(["y", "ops", "Not A Channel"], {"deliver_channel": "x", "deliver_to": "y"})
+        self.assertIs(result, True)
+        self.assertNotIn("deliver_channel", n)
+        self.assertNotIn("deliver_to", n)
+
+    def test_declined_turns_notifications_off(self):
+        result, n = self.run_step(["n"], {"enabled": True})
+        self.assertIsNone(result)
+        self.assertIs(n["enabled"], False)
+
+    def test_setup_notify_is_started_with_a_fixed_command_line(self):
+        src = (ROOT / "setup.py").read_text(encoding="utf-8")
+        self.assertIn('subprocess.run(["bash", str(BASE / "setup-notify.sh"), "--from-config"])', src)
+        self.assertNotIn("notify_args", src)
+
+    def test_setup_notify_has_no_embedded_python(self):
+        src = (ROOT / "setup-notify.sh").read_text(encoding="utf-8")
+        self.assertNotIn("python3 -c", src)
+        self.assertNotIn("<<", src)
+
+
+class UdevInstructions(unittest.TestCase):
+    def test_rule_is_written_to_a_file_and_the_commands_are_separate(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        with mock.patch.object(meshcfg, "DATA", tmp / "data"):
+            path = setup.write_udev_rule('SUBSYSTEM=="tty", SYMLINK+="meshtastic"')
+        self.assertEqual(path.read_text(encoding="utf-8"), 'SUBSYSTEM=="tty", SYMLINK+="meshtastic"\n')
+        cmds = setup.udev_commands(path)
+        self.assertEqual(len(cmds), 3)
+        for c in cmds:
+            self.assertTrue(c.startswith("sudo "), c)
+            for op in ("|", "&&", ";", "`", "$("):
+                self.assertNotIn(op, c)
+        self.assertEqual(cmds[0], f"sudo install -m 0644 {shlex.quote(str(path))} {setup.RULE_PATH}")
+
+    def test_rule_file_path_is_quoted_for_the_shell(self):
+        odd = pathlib.PurePosixPath("/tmp/mesh bridge;$(id)/data/99-meshtastic.rules")
+        cmd = setup.udev_commands(odd)[0]
+        self.assertEqual(shlex.split(cmd), ["sudo", "install", "-m", "0644", str(odd), setup.RULE_PATH])
+
+    def test_rules_example_chains_no_commands(self):
+        text = (ROOT / "99-meshtastic.rules.example").read_text(encoding="utf-8")
+        self.assertNotIn("&&", text)
+        self.assertNotIn("| sudo", text)
+
+
+class MeshcfgCommandLine(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.cfg = self.tmp / "config.json"
+        self.cfg.write_text(json.dumps({"version": 2, "notify": {}}), encoding="utf-8")
+
+    def test_new_token_creates_once_and_keeps_it(self):
+        tok = self.tmp / "hook.token"
+        self.assertTrue(meshcfg.new_token(tok))
+        first = tok.read_text()
+        self.assertRegex(first, r"^[0-9a-f]{64}\n$")
+        self.assertFalse(meshcfg.new_token(tok))
+        self.assertEqual(tok.read_text(), first)
+        if sys.platform != "win32":  # POSIX file modes
+            self.assertEqual(tok.stat().st_mode & 0o777, 0o600)
+
+    def test_enable_notify_writes_what_the_shell_script_used_to(self):
+        n = meshcfg.enable_notify(self.cfg, "main", "18789", "telegram", "12345")
+        saved = json.loads(self.cfg.read_text(encoding="utf-8"))["notify"]
+        self.assertEqual(saved, n)
+        self.assertEqual(saved, {"enabled": True, "url": "http://127.0.0.1:18789/hooks/agent", "token_file": "hook.token",
+                                 "agent_id": "main", "max_per_hour": 10, "deliver_channel": "telegram", "deliver_to": "12345"})
+
+    def test_enable_notify_rejects_bad_values(self):
+        for args in (("x; y", "18789"), ("main", "99999"), ("main", "1e3"), ("main", "18789", "telegram", "a b")):
+            with self.assertRaises(ValueError, msg=args):
+                meshcfg.enable_notify(self.cfg, *args)
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["notify"], {})
+
+    def settings(self, notify):
+        self.cfg.write_text(json.dumps({"notify": notify}), encoding="utf-8")
+        return meshcfg.notify_settings(self.cfg)
+
+    def test_notify_settings_defaults_only_for_missing_keys(self):
+        self.assertEqual(self.settings({}), ("main", "", ""))
+        self.assertEqual(self.settings({"agent_id": "ops", "deliver_channel": "telegram", "deliver_to": "12345"}),
+                         ("ops", "telegram", "12345"))
+
+    def test_notify_settings_marks_invalid_values_instead_of_defaulting(self):
+        bad = meshcfg.INVALID
+        for agent in ("x; y", "", False, 0, None, ["main"]):
+            self.assertEqual(self.settings({"agent_id": agent})[0], bad, repr(agent))
+        self.assertEqual(self.settings({"deliver_channel": "Tele Gram", "deliver_to": "12345"})[1:], (bad, "12345"))
+        self.assertEqual(self.settings({"deliver_channel": "telegram", "deliver_to": "a b"})[1:], ("telegram", bad))
+        self.assertEqual(self.settings({"deliver_channel": "telegram", "deliver_to": 12345})[2], bad)
+        for pattern in (meshcfg.AGENT_RE, meshcfg.CHANNEL_RE, meshcfg.TARGET_RE):
+            self.assertIsNone(pattern.match(bad))
 
 
 if __name__ == "__main__":

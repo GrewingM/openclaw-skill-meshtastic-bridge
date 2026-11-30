@@ -2,6 +2,7 @@
 # Lets the Meshtastic bridge start an OpenClaw agent turn when a radio message arrives.
 #   bash setup-notify.sh [--agent main] [--deliver-channel telegram --deliver-to <chat-id>] [--allow-non-loopback]
 #   (--telegram <chat-id> is a shorthand for --deliver-channel telegram --deliver-to <chat-id>)
+#   bash setup-notify.sh --from-config   (as above, with the agent and delivery saved by setup.py)
 # It creates a dedicated hook token, enables OpenClaw hooks and turns on notifications in the
 # bridge config. The bridge calls the hook on 127.0.0.1; the script first checks the gateway's
 # gateway.bind and stops if the gateway listens beyond loopback, because hooks would then be
@@ -15,8 +16,12 @@ AGENT="main"
 DCH=""
 DTO=""
 ALLOW_NON_LOOPBACK=0
+FROM_CONFIG=0
+# Config helpers (token file, notify settings) live in meshcfg.py next to this script.
+MESHCFG="$(cd "$(dirname "$0")" && pwd)/meshcfg.py"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --from-config) FROM_CONFIG=1; shift ;;
     --agent) AGENT="$2"; shift 2 ;;
     --telegram) DCH="telegram"; DTO="$2"; shift 2 ;;
     --deliver-channel) DCH="$2"; shift 2 ;;
@@ -27,6 +32,12 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -ne 0 ] || { echo "Run as the gateway user, not root."; exit 1; }
+# --from-config (used by the setup wizard): agent id and summary delivery come from the notify
+# settings the wizard saved in config.json; they are checked below like command-line values.
+if [ "$FROM_CONFIG" = 1 ]; then
+  [ -f "$DEST/config.json" ] || { echo "Run install.sh first."; exit 1; }
+  { read -r AGENT; read -r DCH; read -r DTO; } < <(python3 "$MESHCFG" notify-settings "$DEST/config.json")
+fi
 [[ "$AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || { echo "Invalid agent id: $AGENT"; exit 2; }
 if [ -n "$DCH$DTO" ]; then
   [[ "$DCH" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || { echo "Invalid delivery channel: $DCH"; exit 2; }
@@ -108,12 +119,12 @@ if hooks_enabled && ours; then
   echo "== OpenClaw hooks already set up by this script: leaving the gateway config as it is."
 elif hooks_enabled; then
   echo "OpenClaw hooks are already enabled for something else. To avoid breaking that setup, this script stops here."
-  echo "Point the bridge at your existing hook by hand: see README, 'Notify your agent'."
+  echo "Point the bridge at your existing hook by hand: see 'Notify your agent' in the README: https://github.com/GrewingM/openclaw-skill-meshtastic-bridge#readme"
   exit 1
 else
   echo "== hook token"
   umask 077
-  [ -s "$TOKEN_FILE" ] || python3 -c 'import secrets; print(secrets.token_hex(32))' > "$TOKEN_FILE"
+  python3 "$MESHCFG" new-token "$TOKEN_FILE"  # keeps an existing token
   chmod 600 "$TOKEN_FILE"
   export OPENCLAW_HOOKS_TOKEN="$(cat "$TOKEN_FILE")"
   if [ -f "$ENV_FILE" ]; then
@@ -146,20 +157,11 @@ else
 fi
 
 echo "== bridge config"
-python3 - "$DEST/config.json" "$AGENT" "$PORT" "$DCH" "$DTO" <<'PY'
-import json, sys
-path, agent, port, channel, to = sys.argv[1:6]
-cfg = json.load(open(path, encoding="utf-8"))
-n = cfg.setdefault("notify", {})
-n.update({"enabled": True, "url": f"http://127.0.0.1:{port}/hooks/agent",
-          "token_file": "hook.token", "agent_id": agent})
-n.setdefault("max_per_hour", 10)
-if channel and to:
-    n.update({"deliver_channel": channel, "deliver_to": to})
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(cfg, f, indent=2, ensure_ascii=False)
-print(f"notify on -> {n['url']} (agent {agent}, summary to {n.get('deliver_channel') or 'nowhere'} {n.get('deliver_to') or ''})")
-PY
+if [ -n "$DCH$DTO" ]; then
+  python3 "$MESHCFG" enable-notify "$DEST/config.json" "$AGENT" "$PORT" "$DCH" "$DTO"
+else
+  python3 "$MESHCFG" enable-notify "$DEST/config.json" "$AGENT" "$PORT"
+fi
 systemctl --user restart meshtastic-bridge.service
 echo
 if [ "$RESTART_NEEDED" = 1 ]; then

@@ -34,7 +34,7 @@ bash openclaw-skill-meshtastic-bridge/install.sh
 
 The first run installs the service and starts the **setup wizard**:
 
-1. **Connection**: USB or Wi-Fi. For USB it lists the serial devices and recognises the chip, then prints a udev rule that gives the node a stable `/dev/meshtastic` owned by you, with the two commands to install it. The scripts never run sudo themselves: you run those commands.
+1. **Connection**: USB or Wi-Fi. For USB it lists the serial devices and recognises the chip, then saves a udev rule that gives the node a stable `/dev/meshtastic` owned by you (in `~/meshtastic-bridge/data/99-meshtastic.rules`) and prints the three commands that install it, to run one at a time. The scripts never run sudo themselves: you run those commands.
 2. **Node**: shows the name, region, preset and role, and can change them. If the region is not set, the node can't transmit, so the wizard asks for it.
 3. **Group channel**: use an existing channel, create a new private one with a random key, or join one from a Meshtastic share link.
 4. **Whitelist**: pick groups from the node's channels and contacts from the radios it has heard (or add a node id), with an alias and permissions for each.

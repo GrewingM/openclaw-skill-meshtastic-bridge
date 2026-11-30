@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.1.1 (2026-11-30)
+
+In response to the HIGH and CRITICAL findings of the ClawHub SkillSpector scan of 2.1.0. No change
+to how the bridge sends, receives or filters messages.
+
+- **The setup wizard passes nothing you typed on a command line.** It saves the agent id and the
+  summary delivery in `config.json` and runs `setup-notify.sh --from-config`, which reads them and
+  checks them against the same patterns as before. `setup-notify.sh --agent ... --deliver-channel
+  ... --deliver-to ...` still works for manual use.
+- **No embedded Python in `setup-notify.sh`.** Creating the hook token and turning notifications
+  on in `config.json` are now `meshcfg.py` commands (`new-token`, `enable-notify`,
+  `notify-settings`), so the script is plain, fully readable shell. Same token format and mode
+  (64 hex characters, 0600), same config fields.
+- **udev rule: no pipes, no chained commands.** The wizard saves the rule in
+  `~/meshtastic-bridge/data/99-meshtastic.rules` and prints three separate commands
+  (`sudo install -m 0644 ...`, `sudo udevadm control --reload`, `sudo udevadm trigger ...`) to run
+  one at a time, instead of `echo ... | sudo tee` and `... && sudo ...`. The rules example says the
+  same. The wizard still never runs sudo.
+- **README.md is no longer in the ClawHub package.** It holds the install, uninstall and
+  troubleshooting steps a human runs; the agent never runs them (rule 2 in SKILL.md). It stays on
+  GitHub and SKILL.md, `setup.py` and `setup-notify.sh` link to it.
+- The `allow --receive-only` and `--no-notify` help texts describe what the option configures.
+
 ## 2.1.0 (2026-11-29)
 
 In response to the ClawHub security audit of 2.0.2.

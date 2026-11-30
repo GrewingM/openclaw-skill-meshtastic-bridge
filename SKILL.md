@@ -3,7 +3,7 @@ name: meshtastic-bridge
 description: Send and read Meshtastic (LoRa mesh radio) text messages through a Meshtastic node attached to this machine (USB or Wi-Fi), limited to a whitelist of contacts and groups with size and rate limits. Optionally (off by default) a whitelisted radio message can start an agent turn whose summary goes to a chat you choose. Use when the user asks to message someone's Meshtastic radio or T-Deck, post to their family or group mesh channel, or check what has arrived over the radio.
 allowed-tools: ["exec"]
 permissions: ["shell", "network", "file_read", "file_write"]
-version: 2.1.0
+version: 2.1.1
 metadata:
   openclaw:
     emoji: "📡"
@@ -72,4 +72,4 @@ If notifications are enabled, the bridge starts an agent turn for messages from 
 
 ## Setup and removal (done by a human, never by the agent)
 
-A human installs it once with `bash install.sh`, which installs the user service and starts a configuration wizard. The wizard can change the node's radio settings and channels (joining a share link applies the link's radio settings too): it asks before each change, applies it at once, and lists what it changed if cancelled. Device permissions (a udev rule) need `sudo`; the wizard prints those commands for the user and never runs them. Uninstalling (stopping the service and deleting its files) is also a manual step. `README.md` in this skill's folder has both procedures. As rule 2 says, the agent runs none of these scripts or commands.
+A human installs it once with `bash install.sh`, which installs the user service and starts a configuration wizard. The wizard can change the node's radio settings and channels (joining a share link applies the link's radio settings too): it asks before each change, applies it at once, and lists what it changed if cancelled. Device permissions (a udev rule) need `sudo`; the wizard prints those commands for the user and never runs them. Uninstalling (stopping the service and deleting its files) is also a manual step. The README on GitHub (https://github.com/GrewingM/openclaw-skill-meshtastic-bridge#readme) has both procedures; it is not part of the installed skill. As rule 2 says, the agent runs none of these scripts or commands.

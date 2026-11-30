@@ -2,3 +2,7 @@
 tests/
 __pycache__/
 *.pyc
+
+# Operator documentation (install, uninstall and troubleshooting steps run by a human, never by the
+# agent): kept on GitHub and linked from SKILL.md, not used at runtime.
+README.md
