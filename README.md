@@ -92,7 +92,9 @@ agents: {
       sandbox: { mode: "all", scope: "session", workspaceAccess: "none" },
       tools: {
         profile: "minimal",
-        deny: ["group:fs", "group:runtime", "group:sessions", "exec", "write", "edit", "apply_patch", "process", "browser"]
+        allow: ["session_status"],   // one callable tool; with none, OpenClaw aborts the run
+        deny: ["group:fs", "group:runtime", "sessions_send", "sessions_spawn", "exec", "write", "edit",
+               "apply_patch", "process", "browser"]
       }
     }
   }
