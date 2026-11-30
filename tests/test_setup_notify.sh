@@ -15,7 +15,7 @@ scenario() {
   W=$(mktemp -d)
   mkdir -p "$W/bin" "$W/home/.openclaw" "$W/dest"
   printf '{"version": 2, "notify": %s}\n' "${NOTIFY_JSON:-"{}"}" > "$W/dest/config.json"
-  : > "$W/home/.openclaw/gateway.systemd.env"
+  printf '%s' "${ENV_INIT:-}" > "$W/home/.openclaw/gateway.systemd.env"
   printf '%s' "$1" > "$W/bind"; shift
   printf '%s\n' ${LISTEN_ADDRS-127.0.0.1} > "$W/listen"
   printf '%s' "${UNIT_EXEC-/usr/bin/node /opt/openclaw/openclaw.mjs gateway run}" > "$W/exec"
@@ -143,6 +143,17 @@ rm -rf "$W"
 
 NOTIFY_JSON='{"agent_id": "ops", "deliver_channel": "telegram", "deliver_to": "a b"}' scenario "loopback" --from-config
 check "--from-config: an invalid saved delivery target is refused" '[ "$RC" = 2 ] && grep -q "Invalid delivery" <<<"$OUT"'
+rm -rf "$W"
+
+ENV_INIT=$'PATH=/usr/bin\nOPENCLAW_HOOKS_TOKEN=old-token\nOTHER=a b c' scenario "loopback"
+envf="$W/home/.openclaw/gateway.systemd.env"
+check "gateway env file: other lines are kept, in order" '[ "$(head -2 "$envf")" = $'"'"'PATH=/usr/bin\nOTHER=a b c'"'"' ]'
+check "  ...the old token line is replaced by exactly one new one" \
+  '[ "$(grep -c "^OPENCLAW_HOOKS_TOKEN=" "$envf")" = 1 ] && grep -qxF "OPENCLAW_HOOKS_TOKEN=$(cat "$W/dest/hook.token")" "$envf"'
+rm -rf "$W"
+
+UNIT_EXEC="/usr/bin/node openclaw.mjs gateway run --port 18790 --port 18791" LISTEN_PORT=18790 scenario "loopback"
+check "the first --port in the unit is the one used" '[ "$RC" = 0 ] && grep -q "http://127.0.0.1:18790/hooks/agent" "$W/dest/config.json"'
 rm -rf "$W"
 
 for bind in "loopback" "" "127.0.0.1"; do

@@ -18,6 +18,11 @@ as whitelist identities").
   by an unauthenticated id; the channel key is what keeps others out.
 - The inbox record has a `verified` field.
 - The setup wizard's udev step is split into small functions (no change in what it prints).
+- `setup-notify.sh` reads config values, the unit's `--bind`/`--port` and the listening ports
+  with plain bash (parameter expansion, `[[ =~ ]]`, loops) instead of `printf | tail | tr`,
+  `grep | sed` and `sort -u` pipelines, and updates the gateway environment file in place
+  without a temporary file. The token is still never passed to another program. Same checks
+  and results.
 - `CHANGELOG.md` is no longer in the ClawHub package (ClawHub keeps its own changelog).
 
 ## 2.1.1 (2026-11-30)

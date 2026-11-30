@@ -61,8 +61,12 @@ is_loopback() { case "$1" in ""|undefined|null|loopback|localhost|127.*|::1|"[::
 if ! BIND_RAW="$(openclaw config get gateway.bind 2>/dev/null)"; then
   stop_unknown "Could not read gateway.bind from the OpenClaw config. Set it explicitly (openclaw config set gateway.bind loopback) and rerun."
 fi
-BIND="$(printf '%s\n' "$BIND_RAW" | tail -1 | tr -d '[:space:]"')"
-PORT="$(openclaw config get gateway.port 2>/dev/null | tail -1 | tr -dc '0-9' || true)"
+# last_value TEXT: the last line of a config value, without blanks and quotes (bash only, no pipes).
+last_value() { local v="${1##*$'\n'}"; v="${v//[[:space:]]/}"; printf '%s' "${v//\"/}"; }
+BIND="$(last_value "$BIND_RAW")"
+PORT_RAW="$(openclaw config get gateway.port 2>/dev/null || true)"
+PORT="$(last_value "$PORT_RAW")"
+PORT="${PORT//[^0-9]/}"
 PORT="${PORT:-18789}"
 
 EXPOSED=""
@@ -72,16 +76,19 @@ is_loopback "$BIND" || EXPOSED="$EXPOSED gateway.bind=$BIND"
 if ! EXEC="$(systemctl --user show openclaw-gateway -p ExecStart --value 2>/dev/null)" || [ -z "$EXEC" ]; then
   stop_unknown "Could not read the start command of the openclaw-gateway user unit, so its startup options (--bind, --port) cannot be checked."
 fi
-unit_opt() { printf '%s\n' "$EXEC" | grep -oE -- "--$1[= ]+[^ ;]+" | head -1 | sed -E "s/--$1[= ]+//" || true; }
+# unit_opt NAME: the value of the first --NAME VALUE or --NAME=VALUE in the unit's start command.
+unit_opt() { local re="--$1[= ]+([^ ;]+)"; if [[ $EXEC =~ $re ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi; }
 UNIT_BIND="$(unit_opt bind)"
 [ -z "$UNIT_BIND" ] || is_loopback "$UNIT_BIND" || EXPOSED="$EXPOSED unit:--bind=$UNIT_BIND"
-UNIT_PORT="$(unit_opt port | tr -dc '0-9')"
+UNIT_PORT="$(unit_opt port)"
+UNIT_PORT="${UNIT_PORT//[^0-9]/}"
 [ -z "$UNIT_PORT" ] || PORT="$UNIT_PORT"  # the port the gateway really uses: probed below and used for the hook URL
 
 # What the running gateway really listens on, whatever set its address or port (config, startup
 # options, environment): every listening TCP socket of the unit's main process.
 command -v ss >/dev/null || stop_unknown "Cannot check which address the gateway listens on ('ss' from iproute2 is not installed)."
-GW_PID="$(systemctl --user show openclaw-gateway -p MainPID --value 2>/dev/null | tr -dc '0-9' || true)"
+GW_PID="$(systemctl --user show openclaw-gateway -p MainPID --value 2>/dev/null || true)"
+GW_PID="${GW_PID//[^0-9]/}"
 [ -n "$GW_PID" ] && [ "$GW_PID" != 0 ] || stop_unknown "The openclaw-gateway user unit is not running, so its listening address cannot be checked. Start the gateway and rerun."
 SOCKETS="$(ss -ltnpH 2>/dev/null | grep -F "pid=$GW_PID," | awk '{print $4}' || true)"
 [ -n "$SOCKETS" ] || stop_unknown "The gateway process ($GW_PID) has no listening socket that can be seen, so its address cannot be checked."
@@ -93,10 +100,15 @@ for s in $SOCKETS; do
 done
 # The hook URL needs the port the gateway answers on: the configured or startup port if the
 # process listens there, otherwise its only listening port.
-if ! printf '%s\n' $PORTS | grep -qx "$PORT"; then
-  set -- $(printf '%s\n' $PORTS | sort -u)
-  [ "$#" = 1 ] || stop_unknown "The gateway listens on several ports ($*) and none is the configured one ($PORT), so the hook port is unclear."
-  PORT="$1"
+PORT_FOUND=0
+UNIQUE_PORTS=()
+for p in $PORTS; do
+  [ "$p" = "$PORT" ] && PORT_FOUND=1
+  case " ${UNIQUE_PORTS[*]} " in *" $p "*) ;; *) UNIQUE_PORTS+=("$p") ;; esac
+done
+if [ "$PORT_FOUND" = 0 ]; then
+  [ "${#UNIQUE_PORTS[@]}" = 1 ] || stop_unknown "The gateway listens on several ports (${UNIQUE_PORTS[*]}) and none is the configured one ($PORT), so the hook port is unclear."
+  PORT="${UNIQUE_PORTS[0]}"
 fi
 
 if [ -n "$EXPOSED" ]; then
@@ -109,10 +121,18 @@ if [ -n "$EXPOSED" ]; then
   echo "WARNING: the gateway is reachable beyond loopback ($EXPOSED ); hooks will be too (token-protected), because of --allow-non-loopback."
 fi
 
-hooks_enabled() { [ "$(openclaw config get hooks.enabled 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)" = "true" ]; }
-# The token reaches grep on stdin (-f -), never as an argument, so it can't show up in process
-# listings. printf is a shell builtin, so it doesn't start a process either.
-ours() { [ -s "$TOKEN_FILE" ] && [ -f "$ENV_FILE" ] && printf 'OPENCLAW_HOOKS_TOKEN=%s\n' "$(cat "$TOKEN_FILE")" | grep -qxF -f - "$ENV_FILE"; }
+hooks_enabled() { local v; v="$(openclaw config get hooks.enabled 2>/dev/null || true)"; [ "$(last_value "$v")" = "true" ]; }
+# Is the gateway environment file's token ours? Compared line by line in bash, so the token is
+# never passed to another program and can't show up in process listings.
+ours() {
+  [ -s "$TOKEN_FILE" ] && [ -f "$ENV_FILE" ] || return 1
+  local token line
+  token="$(< "$TOKEN_FILE")"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ "$line" = "OPENCLAW_HOOKS_TOKEN=$token" ] && return 0
+  done < "$ENV_FILE"
+  return 1
+}
 
 RESTART_NEEDED=0
 if hooks_enabled && ours; then
@@ -128,11 +148,14 @@ else
   chmod 600 "$TOKEN_FILE"
   export OPENCLAW_HOOKS_TOKEN="$(cat "$TOKEN_FILE")"
   if [ -f "$ENV_FILE" ]; then
-    TMP="$(mktemp)"
-    grep -v '^OPENCLAW_HOOKS_TOKEN=' "$ENV_FILE" > "$TMP" || true
-    printf 'OPENCLAW_HOOKS_TOKEN=%s\n' "$OPENCLAW_HOOKS_TOKEN" >> "$TMP"
-    cat "$TMP" > "$ENV_FILE"
-    rm -f "$TMP"
+    # Rewrite the file in place (same file, same permissions): every line except an old token
+    # line, then the new token. printf is a bash builtin, so the token is in no process's argv.
+    KEEP=()
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in OPENCLAW_HOOKS_TOKEN=*) ;; *) KEEP+=("$line") ;; esac
+    done < "$ENV_FILE"
+    KEEP+=("OPENCLAW_HOOKS_TOKEN=$OPENCLAW_HOOKS_TOKEN")
+    printf '%s\n' "${KEEP[@]}" > "$ENV_FILE"
     echo "Token added to $ENV_FILE (OPENCLAW_HOOKS_TOKEN)."
   else
     echo "NOTE: $ENV_FILE not found. Add OPENCLAW_HOOKS_TOKEN (value in $TOKEN_FILE) to the gateway environment yourself."
