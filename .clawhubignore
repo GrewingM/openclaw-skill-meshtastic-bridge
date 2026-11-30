@@ -6,3 +6,6 @@ __pycache__/
 # Operator documentation (install, uninstall and troubleshooting steps run by a human, never by the
 # agent): kept on GitHub and linked from SKILL.md, not used at runtime.
 README.md
+
+# Release history: ClawHub keeps its own per-version changelog; not used at runtime.
+CHANGELOG.md

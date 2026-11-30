@@ -87,6 +87,10 @@ def normalise(raw):
                 "send": True, "notify": "family" in kinds, "members_only": bool(only_allowlisted)}
         if raw.get("rooftop_node"):
             cfg["watch_nodes"].setdefault("rooftop", raw["rooftop_node"])
+        # Top-level options that mean the same in v1 and v2: keep what the user set.
+        for key in ("log_ignored", "ignored_max_bytes", "dm_open_fallback", "accept_unverified_dm"):
+            if key in raw:
+                cfg[key] = raw[key]
     cfg.setdefault("connection", {"type": "serial", "device": "/dev/meshtastic"})
     for key in ("contacts", "groups", "watch_nodes", "notify"):
         cfg[key] = dict(cfg.get(key) or {})
@@ -97,6 +101,9 @@ def normalise(raw):
     cfg.setdefault("log_ignored", False)
     cfg.setdefault("ignored_max_bytes", 1_000_000)
     cfg.setdefault("dm_open_fallback", False)
+    # Private messages are accepted only when PKI proves the sender; true also accepts legacy DMs
+    # (no PKI), whose sender id anyone with a channel key could fake.
+    cfg.setdefault("accept_unverified_dm", False)
     for c in cfg["contacts"].values():
         c["node"] = node_id(c["node"])
         c.setdefault("send", True)
@@ -146,6 +153,18 @@ def describe(cfg):
     lines.append(f"Limits: {lim['max_text_bytes']} bytes per message, {lim['max_per_hour']}/hour, {lim['max_per_day']}/day")
     lines.append("Everything else is ignored.")
     return "\n".join(lines)
+
+
+def sender_label(rec):
+    """How an inbox record's sender is shown. Only a record marked verified (a PKI-proven private
+    message) shows the contact alias as the sender; any other name, including records written
+    before 3.0.0 (no "verified" field), is shown as a claim."""
+    name = rec.get("from_name") or rec.get("from") or "?"
+    if rec.get("alias") and rec.get("verified") is True:
+        return rec["alias"]
+    if rec.get("alias"):
+        return f"{name} (claims to be {rec['alias']}; NOT verified)"
+    return f"{name} ({rec.get('from')}; NOT verified)"
 
 
 def queue_message(to, text):
