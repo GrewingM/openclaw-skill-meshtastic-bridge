@@ -312,6 +312,35 @@ class SenderVerification(unittest.TestCase):
         self.assertIs(cfg["dm_open_fallback"], True)
         self.assertIs(meshcfg.normalise({"dm_allowlist": {}})["accept_unverified_dm"], False)
 
+    def test_open_channel_group_messages_start_no_agent_turn_by_default(self):
+        b = self.bridge()
+        b.cfg["groups"] = {"Primary": {"send": True, "notify": True, "members_only": False}}
+        b.on_text({"decoded": {"text": "hi"}, "fromId": "!0badc0de", "to": bridge.BROADCAST, "channel": 0, "id": 10})
+        self.assertTrue(self.inbox.exists(), "the message is still kept in the inbox")
+        b.notifier.submit.assert_not_called()
+        b.cfg["notify_open_channels"] = True
+        b.on_text({"decoded": {"text": "hi"}, "fromId": "!0badc0de", "to": bridge.BROADCAST, "channel": 0, "id": 11})
+        b.notifier.submit.assert_called_once()
+
+    def test_private_channel_group_messages_still_notify(self):
+        b = self.bridge()
+        b.on_text({"decoded": {"text": "hi"}, "fromId": ANNA, "to": bridge.BROADCAST, "channel": 1, "id": 12})
+        b.notifier.submit.assert_called_once()
+
+    def test_unverified_senders_cannot_use_up_the_verified_quota(self):
+        n = object.__new__(bridge.Notifier)
+        n.get_cfg = lambda: {"max_per_hour": 2}
+        n.q = bridge.queue.Queue()
+        n.recent = {"verified": bridge.collections.deque(), "other": bridge.collections.deque()}
+        skipped = []
+        n.record = lambda rec, status, detail=None: skipped.append((rec.get("verified"), detail))
+        for i in range(5):  # a flood of spoofed or group messages
+            n.submit({"verified": False}, "x", i)
+        n.submit({"verified": True}, "real", 99)
+        n.submit({}, "old record without the field", 100)
+        self.assertEqual(n.q.qsize(), 3, "2 unverified + the verified one")
+        self.assertEqual([d for _, d in skipped], ["rate limit (other senders)"] * 4)
+
     def test_default_is_off_and_instructions_mention_unverified_senders(self):
         self.assertIs(meshcfg.normalise({"version": 2})["accept_unverified_dm"], False)
         self.assertIn("NOT verified", bridge.DEFAULT_INSTRUCTIONS)

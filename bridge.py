@@ -85,7 +85,9 @@ class Notifier:
     def __init__(self, get_cfg):
         self.get_cfg = get_cfg
         self.q = queue.Queue(maxsize=50)
-        self.recent = collections.deque()
+        # One hourly quota per kind of sender, so messages whose sender can't be proven (group
+        # messages, unverified private messages) can never use up the quota of PKI-verified ones.
+        self.recent = {"verified": collections.deque(), "other": collections.deque()}
         self.last = None
         threading.Thread(target=self.worker, name="notify", daemon=True).start()
 
@@ -95,12 +97,14 @@ class Notifier:
 
     def submit(self, rec, message, packet_id):
         cfg, t = self.get_cfg(), time.time()
-        while self.recent and t - self.recent[0] > 3600:
-            self.recent.popleft()
-        if len(self.recent) >= cfg.get("max_per_hour", 10):
-            self.record(rec, "skipped", "rate limit")
+        bucket = "verified" if rec.get("verified") is True else "other"
+        recent = self.recent[bucket]
+        while recent and t - recent[0] > 3600:
+            recent.popleft()
+        if len(recent) >= cfg.get("max_per_hour", 10):
+            self.record(rec, "skipped", f"rate limit ({bucket} senders)")
             return
-        self.recent.append(t)
+        recent.append(t)
         try:
             self.q.put_nowait((rec, message, packet_id))
         except queue.Full:
@@ -324,6 +328,10 @@ class Bridge:
                 if settings["members_only"] and not contact:
                     return self.ignore(from_id, ch, text, f"sender not on the whitelist for group {group}")
                 kind, notify = "group", settings["notify"]
+                if ch in self.open_channels and not self.cfg.get("notify_open_channels"):
+                    # Anyone in range can post on an open channel under any name: keep the message
+                    # in the inbox, but it starts no agent turn unless notify_open_channels is set.
+                    notify = False
             hs, hl = packet.get("hopStart"), packet.get("hopLimit")
             rec = {
                 "ts": iso(), "from": from_id, "from_name": self.node_name(from_id), "alias": alias,

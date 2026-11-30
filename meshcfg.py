@@ -88,7 +88,8 @@ def normalise(raw):
         if raw.get("rooftop_node"):
             cfg["watch_nodes"].setdefault("rooftop", raw["rooftop_node"])
         # Top-level options that mean the same in v1 and v2: keep what the user set.
-        for key in ("log_ignored", "ignored_max_bytes", "dm_open_fallback", "accept_unverified_dm"):
+        for key in ("log_ignored", "ignored_max_bytes", "dm_open_fallback", "accept_unverified_dm",
+                    "notify_open_channels"):
             if key in raw:
                 cfg[key] = raw[key]
     cfg.setdefault("connection", {"type": "serial", "device": "/dev/meshtastic"})
@@ -104,6 +105,9 @@ def normalise(raw):
     # Private messages are accepted only when PKI proves the sender; true also accepts legacy DMs
     # (no PKI), whose sender id anyone with a channel key could fake.
     cfg.setdefault("accept_unverified_dm", False)
+    # Group messages on an open channel (no key or the public default key) can come from anyone in
+    # range under any name: they start agent turns only when this is true.
+    cfg.setdefault("notify_open_channels", False)
     for c in cfg["contacts"].values():
         c["node"] = node_id(c["node"])
         c.setdefault("send", True)
