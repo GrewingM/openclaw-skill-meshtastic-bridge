@@ -626,6 +626,11 @@ def cmd_list(args):
     return 0
 
 
+def interactive():
+    """True when a person can answer: stdin and stdout are both a terminal."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def main():
     ap = argparse.ArgumentParser(prog="setup.py", description="meshtastic-bridge wizard and whitelist manager")
     ap.add_argument("--config-only", action="store_true", help="wizard: don't stop/start the systemd service")
@@ -641,6 +646,15 @@ def main():
     d = sub.add_parser("deny", help="remove a contact or a group")
     d.add_argument("name")
     args = ap.parse_args()
+    if args.cmd != "list" and not interactive():
+        # The whitelist and the node settings are meant to be changed by a person at a terminal.
+        # Without one, answers would silently fall back to defaults, so a non-interactive run (a
+        # script, or an agent's plain exec) is refused. This is a safety check, not an
+        # authorization boundary: a program that attaches a pseudo-terminal passes it, and anyone
+        # with this account's shell can edit config.json anyway.
+        say("setup.py changes the whitelist and the node: run it yourself in a terminal. "
+            "Only 'setup.py list' works without one.")
+        return 2
     if args.cmd is None:
         return wizard(args) or 0
     if not meshcfg.CONFIG.exists():

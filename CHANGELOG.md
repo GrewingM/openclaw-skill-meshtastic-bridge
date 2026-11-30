@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.1.1 (2026-11-30)
+
+In response to the ClawScan verdict on 3.1.0 (environment proportionality: broad permissions
+"could allow whitelist changes during radio-triggered agent turns").
+
+- **`setup.py` needs a person at a terminal.** `setup.py allow`, `setup.py deny` and the wizard
+  refuse to run (exit 2, nothing changed) unless stdin and stdout are a terminal, so a program or an
+  agent running the script can't change the whitelist or the node's settings. Before, the wizard
+  without a terminal would fall back to default answers. `setup.py list` still works anywhere.
+  This is a safety check against non-interactive runs, not an authorization boundary: a program
+  that attaches a pseudo-terminal passes it, and the account running the bridge can edit
+  `config.json` directly. To make the whitelist unchangeable for the agent, run the bridge and
+  keep `config.json` under a separate user account that the agent's account can't write to (see
+  the README).
+
 ## 3.1.0 (2026-11-30)
 
 3.0.0 was submitted but never became public (ClawHub's scanner did not finish); 3.1.0 contains all

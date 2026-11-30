@@ -402,6 +402,46 @@ class SetupNotifyHandOff(unittest.TestCase):
         self.assertNotIn("<<", src)
 
 
+class SetupNeedsATerminal(unittest.TestCase):
+    """Whitelist and node changes need a person at a terminal; an agent's exec has none."""
+
+    def run_main(self, argv, tty):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        cfg = tmp / "config.json"
+        meshcfg.save(meshcfg.normalise({"version": 2}), cfg)
+        before = cfg.read_text(encoding="utf-8")
+        out = []
+        with mock.patch.object(sys, "argv", ["setup.py", *argv]), mock.patch.object(setup, "say", out.append), \
+                mock.patch.object(setup, "interactive", lambda: tty), mock.patch.object(meshcfg, "CONFIG", cfg), \
+                mock.patch.object(meshcfg.load, "__defaults__", (cfg,)), \
+                mock.patch.object(meshcfg.save, "__defaults__", (cfg, 5)), \
+                mock.patch.object(setup, "wizard") as wizard:
+            rc = setup.main()
+        return rc, out, cfg.read_text(encoding="utf-8") == before, wizard
+
+    def test_allow_deny_and_wizard_are_refused_without_a_terminal(self):
+        for argv in (["allow", "contact", "EVE", "!0badc0de"], ["deny", "ANNA"], []):
+            rc, out, unchanged, wizard = self.run_main(argv, tty=False)
+            self.assertEqual(rc, 2, argv)
+            self.assertIn("run it yourself in a terminal", out[0])
+            self.assertTrue(unchanged, argv)
+            wizard.assert_not_called()
+
+    def test_list_works_without_a_terminal(self):
+        rc, out, unchanged, _ = self.run_main(["list"], tty=False)
+        self.assertEqual(rc, 0)
+        self.assertTrue(unchanged)
+
+    def test_allow_works_at_a_terminal(self):
+        rc, out, unchanged, _ = self.run_main(["allow", "contact", "EVE", "!0badc0de"], tty=True)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(unchanged)
+
+    def test_interactive_needs_both_stdin_and_stdout(self):
+        with mock.patch.object(sys.stdin, "isatty", lambda: True), mock.patch.object(sys.stdout, "isatty", lambda: False):
+            self.assertFalse(setup.interactive())
+
+
 class UdevInstructions(unittest.TestCase):
     def test_rule_is_written_to_a_file_and_the_commands_are_separate(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
