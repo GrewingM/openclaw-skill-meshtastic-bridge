@@ -7,6 +7,8 @@ Config format v2 (config.json):
   watch_nodes  {"LABEL": "!xxxxxxxx"}   shown in `vmesh status` only
   limits       max_text_bytes, max_per_hour, max_per_day, max_queue_age_s
   notify       OpenClaw hook settings (see setup-notify.sh)
+  digest       batches of group messages a watched node missed, handed to a local command
+               (see setup.py digest); the agent never sees them through this path
 Anything not in contacts or groups is ignored. v1 files are converted on load.
 """
 import datetime as dt
@@ -15,6 +17,7 @@ import os
 import pathlib
 import re
 import secrets
+import subprocess
 import time
 import uuid
 
@@ -28,6 +31,23 @@ GROUP_WORDS = ("group", "family", "famiglia")
 AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 CHANNEL_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 TARGET_RE = re.compile(r"^[A-Za-z0-9@:._+-]{1,128}$")
+ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+
+# Digest of messages a watched node (e.g. your own handheld) missed. Off until setup.py digest on.
+DEFAULT_DIGEST = {
+    "enabled": False,
+    "groups": [],            # whitelisted group names whose messages are digested
+    "watch": "",             # node id whose absence triggers the digest
+    "every_min": 60,         # digests go out at most once per period, on the period boundary
+    "fresh_min": 10,         # heard within this many minutes = present (no probe needed)
+    "probe": True,           # otherwise ask the node for an ACK (invisible PRIVATE_APP packet)
+    "probe_timeout_s": 90,
+    "command": [],           # argv; the digest text is appended as the last argument
+    "command_env": {},       # extra environment variables for the command
+    "title": "Meshtastic {groups}: {count} message(s) {watch} missed",
+    "tz": "",                # IANA time zone for the timestamps; empty = system time zone
+    "max_pending": 200,
+}
 
 
 def channel_label(index, name):
@@ -116,7 +136,51 @@ def normalise(raw):
         g.setdefault("send", True)
         g.setdefault("notify", True)
         g.setdefault("members_only", True)
+    cfg["digest"] = normalise_digest(cfg.get("digest"))
     return cfg
+
+
+def normalise_digest(raw):
+    """Digest settings with defaults filled in. A digest with a bad value is switched off rather
+    than half-applied, so a hand-edited config can never run an unexpected command."""
+    d = dict(DEFAULT_DIGEST)
+    d.update(raw or {})
+    d.pop("error", None)
+    try:
+        d["groups"] = [str(g) for g in d["groups"]]
+        d["watch"] = node_id(d["watch"]) if d["watch"] else ""
+        d["every_min"] = max(5, int(d["every_min"]))
+        d["fresh_min"] = max(1, int(d["fresh_min"]))
+        d["probe_timeout_s"] = min(600, max(20, int(d["probe_timeout_s"])))
+        d["max_pending"] = max(10, int(d["max_pending"]))
+        d["probe"] = d["probe"] is True
+        if not (isinstance(d["command"], list) and all(isinstance(a, str) and a for a in d["command"])):
+            raise ValueError("command must be a list of strings")
+        env = dict(d["command_env"] or {})
+        if not all(ENV_KEY_RE.match(k) and isinstance(v, str) for k, v in env.items()):
+            raise ValueError("command_env keys must be UPPER_CASE and values strings")
+        d["command_env"] = env
+        d["title"] = str(d["title"])
+        d["tz"] = str(d["tz"] or "")
+    except (TypeError, ValueError) as e:
+        d = dict(DEFAULT_DIGEST, error=f"digest disabled, invalid settings: {e}")
+    d["enabled"] = d["enabled"] is True and bool(d["groups"] and d["watch"] and d["command"])
+    return d
+
+
+def run_digest_command(digest, text, timeout=90):
+    """Run the digest command with the text as its last argument (no shell). Returns (ok, detail)."""
+    env = dict(os.environ)
+    env.update(digest.get("command_env") or {})
+    try:
+        r = subprocess.run(list(digest["command"]) + [text], env=env, timeout=timeout,
+                           capture_output=True, text=True, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    if r.returncode == 0:
+        return True, "ok"
+    tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
+    return False, f"exit {r.returncode}: {tail[0][:200]}"
 
 
 def load(path=CONFIG):
@@ -155,6 +219,13 @@ def describe(cfg):
         lines.append(f"  {name:<14} agent may send: {yn(g['send'])}   notifies agent: {yn(g['notify'])}   accepts: {who}")
     lim = cfg["limits"]
     lines.append(f"Limits: {lim['max_text_bytes']} bytes per message, {lim['max_per_hour']}/hour, {lim['max_per_day']}/day")
+    d = cfg.get("digest") or {}
+    if d.get("enabled"):
+        how = "last heard, then an ACK probe" if d["probe"] else "last heard only"
+        lines.append(f"Digest: {', '.join(d['groups'])} messages that {d['watch']} missed ({how}), "
+                     f"every {d['every_min']} min via {pathlib.Path(d['command'][0]).name}")
+    elif d.get("error"):
+        lines.append(f"Digest: off ({d['error']})")
     lines.append("Everything else is ignored.")
     return "\n".join(lines)
 

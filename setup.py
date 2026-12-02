@@ -9,6 +9,9 @@ setup.py - configuration wizard and whitelist manager for meshtastic-bridge.
   setup.py allow contact ALIAS !NODEID [--receive-only] [--no-notify]
   setup.py allow group NAME [--anyone] [--receive-only] [--no-notify]
   setup.py deny NAME              remove a contact or a group
+  setup.py digest on GROUP... --watch ALIAS|!NODEID --command "CMD ARGS" [--every MIN]
+                  [--env KEY=VALUE] [--tz ZONE] [--title TEXT] [--no-probe]
+  setup.py digest off | test      stop digests, or send a test text through the command
 
 Everything that is not on the whitelist is ignored. The running bridge picks up
 whitelist changes by itself. Meant to be run interactively by the owner of the machine.
@@ -636,6 +639,82 @@ def cmd_list(args):
     return 0
 
 
+def cmd_digest(args):
+    """Digest of group messages that a watched node (your handheld) missed, sent through a local
+    command such as a Telegram notifier. The bridge runs the command itself; the agent is not involved."""
+    cfg = meshcfg.load()
+    d = cfg["digest"]
+    if args.action == "off":
+        d["enabled"] = False
+        meshcfg.save(cfg)
+        say("Digest off. Messages already queued stay in data/digest.json.")
+        return 0
+    if args.action == "test":
+        if not d["command"]:
+            say("No digest command set: use setup.py digest on ... --command \"...\" first.")
+            return 2
+        ok, detail = meshcfg.run_digest_command(d, "meshtastic-bridge: digest test")
+        say("Test sent through " + d["command"][0] if ok else f"Test failed: {detail}")
+        return 0 if ok else 1
+    usage = ('Usage: setup.py digest on GROUP... --watch ALIAS|!nodeid --command "CMD ARGS" '
+             "[--every MIN] [--env KEY=VALUE] [--tz ZONE] [--title TEXT] [--no-probe]")
+    if not args.groups or not (args.watch or d["watch"]) or not (args.command or d["command"]):
+        say(usage)
+        return 2
+    groups = []
+    for g in args.groups:
+        key = find_key(cfg["groups"], g)
+        if key is None:
+            say(f"{g} is not a whitelisted group: add it first, e.g. setup.py allow group {g} --receive-only --no-notify")
+            return 2
+        groups.append(key)
+    watch = d["watch"]
+    if args.watch:
+        alias = find_key(cfg["contacts"], args.watch)
+        try:
+            watch = cfg["contacts"][alias]["node"] if alias else meshcfg.node_id(args.watch)
+        except ValueError as e:
+            say(str(e))
+            return 2
+    command = shlex.split(args.command) if args.command else d["command"]
+    if not command or not (shutil.which(command[0]) or os.access(command[0], os.X_OK)):
+        say(f"Command not found or not executable: {command[0] if command else '(empty)'}")
+        return 2
+    env = dict(d["command_env"])
+    for item in args.env:
+        key, sep, value = item.partition("=")
+        if not sep or not meshcfg.ENV_KEY_RE.match(key):
+            say(f"--env needs KEY=VALUE with an upper-case KEY: {item}")
+            return 2
+        env[key] = value
+    if args.tz:
+        try:
+            import zoneinfo
+            zoneinfo.ZoneInfo(args.tz)
+        except Exception:  # noqa: BLE001
+            say(f"Unknown time zone: {args.tz} (e.g. Europe/Rome)")
+            return 2
+    d.update(enabled=True, groups=groups, watch=watch, command=command, command_env=env,
+             probe=not args.no_probe)
+    if args.every is not None:
+        d["every_min"] = args.every
+    if args.tz:
+        d["tz"] = args.tz
+    if args.title:
+        d["title"] = args.title
+    cfg["digest"] = meshcfg.normalise_digest(d)
+    if not cfg["digest"]["enabled"]:
+        say(cfg["digest"].get("error") or "Digest not enabled: check the settings.")
+        return 2
+    for g in groups:
+        if cfg["groups"][g]["notify"]:
+            say(f"Note: {g} also notifies the agent for every message (setup.py allow group {g} --no-notify to stop it).")
+    meshcfg.save(cfg)
+    say(meshcfg.describe(cfg))
+    say("The bridge applies this within a few seconds. Try the command with: setup.py digest test")
+    return 0
+
+
 def interactive():
     """True when a person can answer: stdin and stdout are both a terminal."""
     return sys.stdin.isatty() and sys.stdout.isatty()
@@ -655,6 +734,16 @@ def main():
     a.add_argument("--no-notify", action="store_true", help="no hook call (notification) for its messages")
     d = sub.add_parser("deny", help="remove a contact or a group")
     d.add_argument("name")
+    g = sub.add_parser("digest", help="send group messages your handheld missed through a local command")
+    g.add_argument("action", choices=["on", "off", "test"])
+    g.add_argument("groups", nargs="*", help="whitelisted groups to digest (with 'on')")
+    g.add_argument("--watch", help="contact alias or node id of the handheld to watch")
+    g.add_argument("--command", help='command that receives the text as its last argument, e.g. "/usr/local/bin/notify.sh"')
+    g.add_argument("--env", action="append", default=[], help="KEY=VALUE environment for the command (repeatable)")
+    g.add_argument("--every", type=int, help="minutes between digests (default 60, minimum 5)")
+    g.add_argument("--tz", help="time zone for the timestamps, e.g. Europe/Rome")
+    g.add_argument("--title", help="first line; {groups}, {count} and {watch} are filled in")
+    g.add_argument("--no-probe", action="store_true", help="decide presence from 'last heard' only, no ACK probe")
     args = ap.parse_args()
     if args.cmd != "list" and not interactive():
         # The whitelist and the node settings are meant to be changed by a person at a terminal.
@@ -670,7 +759,7 @@ def main():
     if not meshcfg.CONFIG.exists():
         say("No config.json yet: run setup.py without arguments first.")
         return 1
-    return {"list": cmd_list, "allow": cmd_allow, "deny": cmd_deny}[args.cmd](args)
+    return {"list": cmd_list, "allow": cmd_allow, "deny": cmd_deny, "digest": cmd_digest}[args.cmd](args)
 
 
 if __name__ == "__main__":

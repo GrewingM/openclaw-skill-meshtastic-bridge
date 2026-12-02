@@ -3,7 +3,7 @@ name: meshtastic-bridge
 description: Send and read Meshtastic (LoRa mesh radio) text messages through a Meshtastic node attached to this machine (USB or Wi-Fi), limited to a whitelist of contacts and groups with size and rate limits. Optionally (off by default) a whitelisted radio message can start an agent turn whose summary goes to a chat you choose. Use when the user asks to message someone's Meshtastic radio or T-Deck, post to their family or group mesh channel, or check what has arrived over the radio.
 allowed-tools: ["exec"]
 permissions: ["shell", "network", "file_read", "file_write"]
-version: 4.0.0
+version: 4.1.0
 metadata:
   openclaw:
     emoji: "📡"
@@ -29,6 +29,7 @@ A small always-on service (`meshtastic-bridge`) keeps a Meshtastic node connecte
 | Radio out | Every send, by you or by the agent, goes through the bridge. | Whitelist, 200 bytes, 6/hour, 30/day, 10-minute expiry |
 | Agent notifications (optional, off by default) | The text, sender and time of a whitelisted message are posted with a token to the OpenClaw gateway on 127.0.0.1, which starts an agent turn on a restricted agent (no shell, file or process tools; `setup-notify.sh` checks its OpenClaw tool policy before enabling hooks). | Whitelist, 10 per hour |
 | Summary delivery (optional) | The agent's summary of that turn goes to the chat you configured (for example Telegram), through OpenClaw. | Only if you set a destination |
+| Digest (optional, off by default) | For the groups the owner picks, messages that the owner's handheld missed (not heard recently and no ACK to an invisible probe packet) are batched and handed to a local command the owner configured, for example a Telegram notifier, at most once per period. The bridge runs that command itself: no agent turn, and the text never reaches the agent this way. | Owner's groups and command; default once per hour |
 
 Nothing else leaves the machine. The bridge opens no ports. It runs as a systemd user service until you disable it: `systemctl --user disable --now meshtastic-bridge`. `setup-notify.sh` enables the OpenClaw hook only after confirming the gateway listens on loopback (its config, its startup options and its live sockets), unless the user passes `--allow-non-loopback`.
 
@@ -42,7 +43,7 @@ Nothing else leaves the machine. The bridge opens no ports. It runs as a systemd
 | Read recent messages | `vmesh inbox` (options: `--hours 72`, `--limit 20`, `--json`) |
 | Health check | `vmesh status` |
 
-Take group names and aliases from `vmesh contacts`. Some entries are receive-only: you can read them but not send to them.
+Take group names and aliases from `vmesh contacts`. Some entries are receive-only: you can read them but not send to them. If `vmesh contacts` lists a digest, the bridge sends it by itself; you have nothing to do for it.
 
 `vmesh send` exit codes: `0` sent, `2` rejected (reason on stderr), `3` the bridge did not pick the message up.
 
