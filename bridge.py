@@ -5,7 +5,9 @@ meshtastic-bridge
 Keeps the link to a Meshtastic node open (USB serial or TCP), logs messages from
 whitelisted contacts and groups to data/inbox.jsonl, sends messages queued in
 data/outbox/ and, optionally, notifies an OpenClaw agent (POST /hooks/agent) when
-a whitelisted message arrives. Everything that is not on the whitelist is ignored.
+a whitelisted message arrives. Optionally, it also batches group messages that a
+watched node (your own handheld) missed into a digest handed to a local command.
+Everything that is not on the whitelist is ignored.
 The whitelist lives in config.json (managed with setup.py) and is reloaded on change.
 """
 import collections
@@ -13,12 +15,14 @@ import datetime as dt
 import inspect
 import json
 import logging
+import re
 import signal
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import zoneinfo
 
 from pubsub import pub
 import meshtastic.serial_interface
@@ -30,8 +34,10 @@ BASE, CONFIG, DATA = meshcfg.BASE, meshcfg.CONFIG, meshcfg.DATA
 OUTBOX, SENT, REJECTED = DATA / "outbox", DATA / "sent", DATA / "rejected"
 INBOX, SENDLOG, STATUS = DATA / "inbox.jsonl", DATA / "sendlog.jsonl", DATA / "status.json"
 NOTIFYLOG, IGNORED = DATA / "notifylog.jsonl", DATA / "ignored.jsonl"
+DIGEST_STATE = DATA / "digest.json"
 BROADCAST = 0xFFFFFFFF
 TEXT_MESSAGE_APP = 1  # meshtastic PortNum.TEXT_MESSAGE_APP
+PRIVATE_APP = 256     # meshtastic PortNum.PRIVATE_APP: no module on a handheld displays it
 
 DEFAULT_INSTRUCTIONS = (
     "This message arrived over the Meshtastic radio and was relayed by the meshtastic-bridge skill. "
@@ -179,6 +185,199 @@ class Notifier:
                     self.record(rec, "error", str(e))
                     break
 
+class Digest:
+    """Batches messages from digest groups that the watched node probably missed and hands them to
+    a local command (for example a Telegram notifier) at regular intervals.
+
+    When a digest-group message arrives, the watched node counts as present if the radio heard it in
+    the last fresh_min minutes. Otherwise, with probe on, the bridge sends it one private packet on
+    the PRIVATE_APP port with want_ack (handhelds display nothing for it) and waits for the ACK. Only
+    an ACK sent by the watched node itself counts: the implicit ACK generated when a relay repeats
+    the packet does not. No ACK within probe_timeout_s means absent, and the messages are queued.
+
+    The text goes only to the configured command, never to the agent. All radio work happens on the
+    main loop thread (tick); the radio thread only appends events and records the probe result.
+    """
+
+    def __init__(self, bridge):
+        self.b = bridge
+        self.events = collections.deque()  # ("msg", rec) or ("seen", None), from the radio thread
+        self.waiting = []                  # messages awaiting a presence verdict
+        self.probe = None                  # {"id", "dest", "deadline", "result"}
+        self.presence = {"online": None, "checked": 0.0, "how": None}
+        self.slot = None                   # current every_min period
+        self.state = {"pending": [], "last_sent": None, "last_error": None, "sent_total": 0}
+        try:
+            self.state.update(json.loads(DIGEST_STATE.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+        pub.subscribe(self.on_routing, "meshtastic.receive.routing")
+
+    @property
+    def cfg(self):
+        return self.b.cfg["digest"]
+
+    def wants(self, rec):
+        groups = {g.lower() for g in self.cfg["groups"]}
+        return rec["kind"] == "group" and (rec.get("group") or "").lower() in groups
+
+    # ----- radio thread -----
+    def on_message(self, rec):
+        if not self.cfg["enabled"]:
+            return
+        if rec["from"] == self.cfg["watch"]:
+            self.events.append(("seen", None))  # it is talking, so it is here
+        elif self.wants(rec):
+            self.events.append(("msg", rec))
+
+    def on_routing(self, packet, interface=None, **kwargs):
+        probe = self.probe
+        if not probe or probe["result"] is not None:
+            return
+        decoded = packet.get("decoded") or {}
+        if decoded.get("requestId") != probe["id"]:
+            return
+        reason = (decoded.get("routing") or {}).get("errorReason", "NONE")
+        if reason != "NONE":
+            probe["result"] = False      # NAK, e.g. MAX_RETRANSMIT: nobody acknowledged
+        elif packet.get("from") == probe["dest"]:
+            probe["result"] = True       # the watched node itself acknowledged
+        # else: implicit ACK from a relay repeating our packet; keep waiting for the real one
+
+    # ----- main loop -----
+    def set_presence(self, online, how):
+        self.presence = {"online": online, "checked": time.time(), "how": how}
+
+    def heard_recently(self):
+        try:
+            node = (self.b.iface.nodes or {}).get(self.cfg["watch"]) or {}
+        except Exception:  # noqa: BLE001
+            return False
+        last = node.get("lastHeard")
+        return bool(last) and time.time() - last < self.cfg["fresh_min"] * 60
+
+    def verdict(self):
+        """True (present), False (absent) or None (probe still running)."""
+        t, c = time.time(), self.cfg
+        if self.heard_recently():
+            self.set_presence(True, "heard recently")
+            return True
+        p = self.presence
+        if p["online"] is not None and t - p["checked"] < c["fresh_min"] * 60:
+            return p["online"]
+        if not c["probe"]:
+            self.set_presence(False, "not heard recently")
+            return False
+        if self.probe is None:
+            if self.b.iface is None or self.b.lost.is_set():
+                return None  # retry after reconnect
+            try:
+                dest = int(c["watch"][1:], 16)
+                pkt = self.b.iface.sendData(b"?", destinationId=dest, portNum=PRIVATE_APP, wantAck=True)
+                self.probe = {"id": pkt.id, "dest": dest, "deadline": t + c["probe_timeout_s"], "result": None}
+                log.info("digest: probing %s", c["watch"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("digest: probe failed to send: %s", e)
+                self.set_presence(False, "probe not sent")
+                return False
+            return None
+        result = self.probe["result"]
+        if result is None and t < self.probe["deadline"]:
+            return None
+        self.probe = None
+        self.set_presence(bool(result), "ACK" if result else "no ACK")
+        log.info("digest: %s %s (%s)", c["watch"], "present" if result else "absent", self.presence["how"])
+        return bool(result)
+
+    def tick(self):
+        c = self.cfg
+        if not c["enabled"]:
+            self.events.clear()
+            self.waiting, self.probe = [], None
+            return
+        while self.events:
+            kind, rec = self.events.popleft()
+            if kind == "seen":
+                self.set_presence(True, "sent a message")
+            else:
+                self.waiting.append(rec)
+        if self.waiting:
+            present = self.verdict()
+            if present is False:
+                pending = self.state["pending"] + self.waiting
+                self.state["pending"] = pending[-c["max_pending"]:]
+                self.save()
+            if present is not None:
+                self.waiting = []
+        slot = int(time.time() // (c["every_min"] * 60))
+        if self.slot is None:
+            self.slot = slot
+        if slot != self.slot:
+            self.slot = slot
+            if self.state["pending"]:
+                self.send()
+
+    def render(self, recs):
+        c = self.cfg
+        try:
+            tz = zoneinfo.ZoneInfo(c["tz"]) if c["tz"] else None
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+            tz = None
+        watch = self.b.node_name(c["watch"]) or c["watch"]
+        groups = ", ".join(sorted({r.get("group") or "?" for r in recs}))
+        try:
+            title = c["title"].format(groups=groups, count=len(recs), watch=watch)
+        except (KeyError, IndexError, ValueError):
+            title = DEFAULT_TITLE.format(groups=groups, count=len(recs), watch=watch)
+        lines = []
+        for r in recs:
+            when = dt.datetime.fromisoformat(r["ts"]).astimezone(tz).strftime("%d/%m %H:%M")
+            who = r.get("from_name") or r.get("from") or "?"
+            text = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(r.get("text", "")))).strip()
+            lines.append(f"{when} {who}: {text[:300]}")
+        body, dropped = lines, 0
+        while body and len(title) + sum(len(x) + 1 for x in body) > 3500:
+            body, dropped = body[1:], dropped + 1
+        if dropped:
+            body.insert(0, f"(+{dropped} earlier: see vmesh inbox)")
+        return "\n".join([title, ""] + body)
+
+    def send(self):
+        recs = list(self.state["pending"])
+        ok, detail = meshcfg.run_digest_command(self.cfg, self.render(recs))
+        if ok:
+            self.state.update(pending=self.state["pending"][len(recs):], last_sent=iso(), last_error=None,
+                              sent_total=self.state.get("sent_total", 0) + len(recs))
+            log.info("digest: sent %d message(s)", len(recs))
+        else:
+            self.state["last_error"] = {"ts": iso(), "detail": detail}
+            log.warning("digest: command failed, will retry next period: %s", detail)
+        self.save()
+
+    def save(self):
+        try:
+            write_json_atomic(DIGEST_STATE, self.state)
+        except OSError as e:
+            log.warning("digest state not saved: %s", e)
+
+    def status(self):
+        c = self.cfg
+        out = {"enabled": c["enabled"], "pending": len(self.state["pending"]),
+               "last_sent": self.state.get("last_sent"), "last_error": self.state.get("last_error")}
+        if c["enabled"]:
+            p = self.presence
+            out.update(groups=c["groups"], watch=c["watch"], every_min=c["every_min"],
+                       presence={"online": p["online"], "how": p["how"],
+                                 "checked": iso(dt.datetime.fromtimestamp(p["checked"], dt.timezone.utc))
+                                 if p["checked"] else None})
+        if c.get("error"):
+            out["error"] = c["error"]
+        return out
+
+
+DEFAULT_TITLE = meshcfg.DEFAULT_DIGEST["title"]
+
+
 class Bridge:
     def __init__(self):
         self.cfg, self.cfg_mtime, self.by_node = None, None, {}
@@ -192,6 +391,7 @@ class Bridge:
                       "last_rx": None, "last_tx": None, "reconnects": 0}
         self.reload(force=True)
         self.notifier = Notifier(lambda: self.cfg.get("notify") or {})
+        self.digest = Digest(self)
         pub.subscribe(self.on_text, "meshtastic.receive.text")
         pub.subscribe(self.on_lost, "meshtastic.connection.lost")
 
@@ -361,6 +561,7 @@ class Bridge:
                 self.stats["rx"] += 1
                 self.stats["last_rx"] = rec["ts"]
             log.info("rx %s from %s (%s): %s", group or "dm", from_id, alias or rec["from_name"], text[:80])
+            self.digest.on_message(rec)
             if notify and self.notifier.enabled:
                 self.notifier.submit(rec, self.compose(rec), packet.get("id"))
         except Exception:  # noqa: BLE001
@@ -543,7 +744,8 @@ class Bridge:
                                                      "groups": len(self.cfg["groups"])},
                                        "channels": {str(i): label for i, label in sorted(self.channels.items())},
                                        "last_heard": heard,
-                                       "notify": {"enabled": self.notifier.enabled, "last": self.notifier.last}})
+                                       "notify": {"enabled": self.notifier.enabled, "last": self.notifier.last},
+                                       "digest": self.digest.status()})
             if self.iface:  # snapshots for `setup.py allow` (pick contacts and groups without stopping the bridge)
                 seen = []
                 for nid, n in nodes.items():
@@ -586,6 +788,10 @@ class Bridge:
                     self.process_outbox()
                 except Exception:  # noqa: BLE001
                     log.exception("outbox processing failed")
+                try:
+                    self.digest.tick()
+                except Exception:  # noqa: BLE001
+                    log.exception("digest failed")
                 if time.time() - last_status > 30:
                     self.write_status()
                     last_status = time.time()

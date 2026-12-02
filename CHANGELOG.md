@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.1.0 (2026-12-02)
+
+- **Digest of messages your handheld missed** (optional, off by default). For the groups you pick,
+  the bridge checks whether a watched node (your handheld) is in range when a message arrives: heard
+  in the last 10 minutes, or else an ACK to one invisible private packet (`PRIVATE_APP`, `want_ack`;
+  a relay's implicit ACK doesn't count). Messages it missed are queued in `data/digest.json` and handed
+  to a command you choose (for example a Telegram notifier) at most once per period (default hourly).
+  The bridge runs the command itself, without a shell: no agent turn, and the text never reaches the
+  agent this way.
+- `setup.py digest on GROUP... --watch ALIAS|!id --command "..."` (`--every`, `--env`, `--tz`,
+  `--title`, `--no-probe`), `setup.py digest off`, `setup.py digest test`.
+- `vmesh contacts` and `setup.py list` show the digest; `vmesh status` shows its queue, last delivery,
+  last error and the watched node's presence.
+- An invalid `digest` block in `config.json` switches the digest off (and says why) instead of being
+  half-applied.
+
+No migration needed: existing configurations load with the digest off.
+
 ## 4.0.0 (2026-11-30)
 
 In response to the ClawScan verdict on 3.1.1 (environment proportionality: "an agent compromised

@@ -108,6 +108,25 @@ openclaw sandbox explain --agent mesh_reader
 
 Adding a second agent can make your agent roster explicit: keep your existing channel bindings for `main` (see OpenClaw's multi-agent docs). The restricted agent summarizes radio messages for you but can't answer over the radio, because `vmesh send` is a command. If you want radio replies from the agent, point the hook at an agent that already has command access: `setup-notify.sh --agent <agent-id> --allow-exec-agent` (the wizard asks); `--allow-exec-agent` only skips the check, it grants no tools. That agent can run commands, and a radio message could try to make it change things, so only do this with a narrow agent.
 
+## Digest of messages your handheld missed
+
+For a group you follow on your own handheld (say a private channel with a friend abroad), the bridge can collect the messages your handheld missed while you were away and send them to you in batches, for example on Telegram. It needs no agent: the bridge runs a command you choose, with the digest text as its last argument.
+
+```bash
+~/meshtastic-bridge/setup.py allow group Friends --anyone --receive-only --no-notify   # read only, no agent turns
+~/meshtastic-bridge/setup.py digest on Friends --watch '!aabbccdd' \
+    --command "openclaw message send --channel telegram --target <chat-id> --message" \
+    --every 60 --tz Europe/Rome
+~/meshtastic-bridge/setup.py digest test     # sends a test text through the command
+~/meshtastic-bridge/setup.py digest off
+```
+
+How it decides that your handheld missed a message: when a message arrives on a digest group, the handheld counts as present if the node heard it in the last `fresh_min` minutes (default 10). Otherwise the bridge sends it one private packet on the `PRIVATE_APP` port with `want_ack` (a handheld shows nothing for it) and waits up to `probe_timeout_s` (default 90 s) for its ACK. Only an ACK from the handheld itself counts; the implicit ACK a relay produces by repeating the packet does not. The verdict is reused for `fresh_min` minutes, so a conversation costs at most one probe every 10 minutes. With `--no-probe`, "not heard recently" alone means absent.
+
+Missed messages are kept in `data/digest.json` (up to `max_pending`, default 200) and sent at the next period boundary (every 60 minutes by default, minimum 5). If nothing was missed, nothing is sent. If the command fails, the messages stay queued for the next period and `vmesh status` shows the error.
+
+The command runs as the bridge's user, without a shell, with the text as one argument. Only `setup.py` (in a terminal) or an edit of `config.json` sets it; `--env KEY=VALUE` adds environment variables, for example to make a notifier skip a path. Message text is flattened to one line per message and capped at 300 characters; a digest longer than about 3,500 characters keeps the newest messages and says how many earlier ones are in `vmesh inbox`. Sending it through `openclaw message send` keeps the digest in that channel's history, where your agent can see it; a notifier that calls the Telegram Bot API directly keeps it out of the agent's context.
+
 ## Using vmesh
 
 ```bash
@@ -115,7 +134,7 @@ vmesh contacts                     # whitelist and limits
 vmesh send Family "Dinner at 8"    # group
 vmesh send ANNA "At the hut at 1pm"
 vmesh inbox --hours 24             # messages from the whitelist
-vmesh status                       # connection, counters, last heard, notifications
+vmesh status                       # connection, counters, last heard, notifications, digest
 ```
 
 ## Configuration reference
@@ -135,6 +154,7 @@ vmesh status                       # connection, counters, last heard, notificat
 | `accept_unverified_dm` | `true` also accepts private messages from whitelisted contacts that arrive without PKI encryption (older firmware). Their sender id is not authenticated, so anyone with a channel key could fake it; they are marked "NOT verified" in notifications. Off by default: only PKI-verified private messages are accepted |
 | `notify_open_channels` | `true` lets group messages on an open channel (no key or the public default key family) start agent turns. Anyone in range can post there under any name. Off by default: such messages are kept in the inbox only |
 | `notify` | hook settings, written by `setup-notify.sh` |
+| `digest` | written by `setup.py digest`: `enabled`, `groups`, `watch` (node id), `every_min` (60), `fresh_min` (10), `probe` (true), `probe_timeout_s` (90), `command` (argv list; the text is appended), `command_env`, `title` (`{groups}`, `{count}`, `{watch}`), `tz` (IANA zone, empty = system), `max_pending` (200). An invalid value switches the digest off and `vmesh contacts` says why |
 
 Configuration files from version 1 are converted automatically when they are loaded.
 
@@ -144,6 +164,7 @@ Configuration files from version 1 are converted automatically when they are loa
 - **Radio out:** every send, by you or the agent, goes through the bridge and its whitelist and limits.
 - **Agent notifications** (optional, off by default): the text, sender and time of a whitelisted message are posted with a token to the OpenClaw gateway on 127.0.0.1, at most 10 times per hour.
 - **Summary delivery** (optional): the agent's summary goes to the chat you configured, through OpenClaw.
+- **Digest** (optional, off by default): messages your handheld missed on the groups you picked go to the command you configured, at most once per period. To find out whether the handheld is in range, the bridge may send it one invisible private packet per `fresh_min` minutes.
 - Nothing else leaves the machine, and the bridge opens no network ports.
 
 ## Security notes
@@ -154,6 +175,7 @@ Configuration files from version 1 are converted automatically when they are loa
 - The bridge opens no network ports. In Wi-Fi mode it connects out to the node.
 - No script in this skill runs sudo. The only privileged step, the udev rule for USB nodes, is printed for you to run.
 - Values passed to OpenClaw (agent id, delivery channel and target) are validated against strict patterns before use.
+- The digest command runs without a shell, with the message text as a single argument, so radio text can't inject shell syntax. It runs with the bridge's permissions: set it only to a program you trust, and keep `config.json` writable only by you.
 - The whitelist lives in `config.json`. `setup.py` changes it only when run in a terminal, which stops scripts and an agent's plain exec, but it is not an authorization boundary: anything running as the same user can edit `config.json`. If the agent must not be able to change the whitelist at all, install the bridge under a separate user account (its own `~/meshtastic-bridge` and user service). `install.sh` makes that folder and `data/` private (mode 0700), so you then grant the agent's account, for example through a shared group: traverse (`x`) on the installation folder and `data/`; read on `config.json` (`vmesh contacts`), `data/inbox.jsonl`, `data/status.json`, `data/sent/` and `data/rejected/` (`vmesh send` reads its result there); write on `data/outbox/` only. Keep the installation folder and `config.json` unwritable for it. Every save of the whitelist (wizard, `allow`, `deny`) writes a new `config.json` readable by its owner only, so reapply the read grant on it after each change, still without write access. `install.sh` doesn't set any of this up for you.
 
 ## Stop, back up, uninstall

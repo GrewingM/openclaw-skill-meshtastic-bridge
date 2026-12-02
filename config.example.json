@@ -20,5 +20,19 @@
     "max_per_hour": 10,
     "deliver_channel": "",
     "deliver_to": ""
+  },
+  "digest": {
+    "enabled": false,
+    "groups": ["Family"],
+    "watch": "!11223344",
+    "every_min": 60,
+    "fresh_min": 10,
+    "probe": true,
+    "probe_timeout_s": 90,
+    "command": ["openclaw", "message", "send", "--channel", "telegram", "--target", "123456789", "--message"],
+    "command_env": {},
+    "title": "Meshtastic {groups}: {count} message(s) {watch} missed",
+    "tz": "",
+    "max_pending": 200
   }
 }
